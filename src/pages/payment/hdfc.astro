@@ -1,0 +1,16 @@
+---
+// Where buyers land after HDFC's payment page (the backend's return page sends them here with ?order=...)
+import ShopLayout from '../../layouts/ShopLayout.astro';
+import HdfcPaymentStatus from '../../components/react/HdfcPaymentStatus.jsx';
+
+export const prerender = false;
+
+const orderId = (Astro.url.searchParams.get('order') || '').slice(0, 40);
+Astro.response.headers.set('Cache-Control', 'no-store');
+---
+
+<ShopLayout title="Payment | TradeLogix">
+  <div class="min-h-[70vh] bg-slate-50/50 py-10 sm:py-16 px-4">
+    <HdfcPaymentStatus client:load orderId={orderId} />
+  </div>
+</ShopLayout>

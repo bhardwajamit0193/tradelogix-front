@@ -291,7 +291,7 @@ export default function MediaManager() {
             </button>
             <h1 className="text-2xl font-bold text-slate-800 font-display">Edit Media</h1>
             <a
-              href="/admin/media/new"
+              href="/logix-portal/media/new"
               className="px-3 py-1.5 bg-white border border-brand-600 hover:bg-brand-50 text-brand-600 font-bold rounded-lg text-xs transition-colors shadow-sm flex items-center gap-1.5"
             >
               <Upload className="w-3.5 h-3.5" /> Add Media File
@@ -476,7 +476,7 @@ export default function MediaManager() {
         <div className="flex items-center gap-3">
           <h1 className="text-2xl font-bold text-slate-800 font-display">Media Library</h1>
           <a
-            href="/admin/media/new"
+            href="/logix-portal/media/new"
             className="px-3 py-1.5 bg-white border border-brand-600 hover:bg-brand-50 text-brand-600 font-bold rounded-lg text-xs transition-colors shadow-sm flex items-center gap-1.5"
           >
             <Upload className="w-3.5 h-3.5" /> Add Media File
@@ -673,7 +673,7 @@ export default function MediaManager() {
             {searchQuery ? 'No results matched your search term.' : 'Upload photos and documents to easily manage your media assets.'}
           </p>
           <a
-            href="/admin/media/new"
+            href="/logix-portal/media/new"
             className="mt-2 px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
           >
             <Upload className="w-4 h-4" /> Upload Files

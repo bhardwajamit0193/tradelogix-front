@@ -45,6 +45,7 @@ import {
   CheckCircle,
   ExternalLink,
 } from 'lucide-react';
+import { getPlatformName } from '../../utils/brand.js';
 
 const API_URL =
   import.meta.env.PUBLIC_API_URL ||
@@ -610,11 +611,11 @@ export default function CouponForm({ couponId }) {
         toast.success('Coupon published successfully!');
         if (created && created.id) {
           setTimeout(() => {
-            window.location.href = `/admin/coupons/${created.id}`;
+            window.location.href = `/logix-portal/coupons/${created.id}`;
           }, 600);
         } else {
           setTimeout(() => {
-            window.location.href = '/admin/coupons';
+            window.location.href = '/logix-portal/coupons';
           }, 600);
         }
       }
@@ -636,9 +637,14 @@ export default function CouponForm({ couponId }) {
     });
     if (!ok) return;
 
-    await deleteCouponApi(couponId);
+    try {
+      await deleteCouponApi(couponId);
+    } catch (err) {
+      toast.error(err.message);
+      return;
+    }
     toast.success(`Coupon "${code}" deleted permanently.`);
-    window.location.href = '/admin/coupons';
+    window.location.href = '/logix-portal/coupons';
   };
 
   // Quick date helper
@@ -709,7 +715,7 @@ export default function CouponForm({ couponId }) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200/80">
         <div className="flex items-center gap-3">
           <a
-            href="/admin/coupons"
+            href="/logix-portal/coupons"
             className="w-9 h-9 rounded-xl bg-white hover:bg-slate-100 border border-slate-200/90 shadow-2xs flex items-center justify-center text-slate-600 hover:text-slate-900 transition-all"
             title="Back to coupons"
           >
@@ -756,7 +762,7 @@ export default function CouponForm({ couponId }) {
           )}
 
           <a
-            href="/admin/coupons"
+            href="/logix-portal/coupons"
             className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200/90 rounded-xl transition-all shadow-2xs"
           >
             Cancel
@@ -1623,7 +1629,7 @@ export default function CouponForm({ couponId }) {
               <div className="flex items-start justify-between">
                 <div>
                   <span className="text-[10px] uppercase font-bold tracking-widest text-blue-200">
-                    TradeLogix Voucher
+                    {getPlatformName()} Voucher
                   </span>
                   <div className="text-2xl font-black tracking-tight mt-0.5">
                     {discountType === 'percent' ? `${amount || 0}% OFF` : `₹${amount || 0} OFF`}

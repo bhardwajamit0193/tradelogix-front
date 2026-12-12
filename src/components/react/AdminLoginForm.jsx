@@ -23,7 +23,7 @@ export default function AdminLoginForm() {
       if (data.role && data.role.toLowerCase() === 'admin') {
         setSession(data);
         toast.success('Administrator authenticated successfully');
-        window.location.href = '/admin';
+        window.location.href = '/logix-portal';
       } else {
         throw new Error('Access Denied: You do not have administrator privileges.');
       }

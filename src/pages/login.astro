@@ -3,9 +3,13 @@ import { Image } from 'astro:assets';
 import logoImg from '../assets/logo.jpeg';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import UserAuthForm from '../components/react/UserAuthForm.jsx';
+import { loadPlatformName } from '../utils/brand.js';
+
+const platformName = await loadPlatformName();
+const year = new Date().getFullYear();
 ---
 
-<BaseLayout title="B2B Customer Sign In & Registration | TradeLogix Wholesale" noindex={true}>
+<BaseLayout title="Customer Sign In & Registration | TradeLogix Wholesale" description="" noindex={true}>
   <script is:inline>
     (function() {
       try {
@@ -14,7 +18,7 @@ import UserAuthForm from '../components/react/UserAuthForm.jsx';
           const user = JSON.parse(saved);
           if (user && user.isLoggedIn) {
             const params = new URLSearchParams(window.location.search);
-            const redirectUrl = params.get('redirect') || (user.role && user.role.toLowerCase() === 'admin' ? '/admin' : '/');
+            const redirectUrl = params.get('redirect') || (user.role && user.role.toLowerCase() === 'admin' ? '/logix-portal' : '/');
             window.location.replace(redirectUrl);
           }
         }
@@ -34,14 +38,13 @@ import UserAuthForm from '../components/react/UserAuthForm.jsx';
       <a href="/" class="inline-flex items-center group">
         <Image
           src={logoImg}
-          alt="TradeLogix Logo"
+          alt={`${platformName} Logo`}
           loading="eager"
           class="h-10 sm:h-12 w-auto object-contain rounded-xl group-hover:scale-105 transition-transform"
         />
         <div id="login-logo-fallback" class="hidden flex-col">
-          <span class="text-lg font-extrabold tracking-tight font-display text-slate-900 group-hover:text-brand-600 transition-colors">TradeLogix</span>
-          <span class="text-[9px] text-brand-600 font-bold tracking-wider uppercase">Wholesale B2B Platform</span>
-        </div>
+          <span class="text-lg font-extrabold tracking-tight font-display text-slate-900 group-hover:text-brand-600 transition-colors">{platformName}</span>
+           </div>
       </a>
 
       <a
@@ -62,8 +65,7 @@ import UserAuthForm from '../components/react/UserAuthForm.jsx';
 
     <!-- Bottom Footer Info -->
     <footer class="text-center text-[11px] text-slate-400 py-3 max-w-lg mx-auto space-y-1">
-      <div>TradeLogix Wholesale B2B Commerce Platform</div>
-      <div>© 2026 TradeLogix Inc. All rights reserved.</div>
+      <div>© {year} {platformName}. All rights reserved.</div>
     </footer>
   </div>
 </BaseLayout>

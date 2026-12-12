@@ -4,20 +4,21 @@ import { compressImageToWebP } from '../utils/imageCompressor.js';
 const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
 
 export const DEFAULT_PLATFORM_SETTINGS = {
+  platformName: 'TradeLogix',
   companyName: 'TradeLogix Solutions Private Limited',
   companyLogo: 'http://localhost:6543/uploads/1788592719273-logo.jpeg',
   favicon: '/favicon.svg',
-  companyAddress: '804, Prime Corporate Park, Marol, Andheri East, Mumbai, Maharashtra - 400059',
-  companyPhone: '+91 98201 45892',
+  companyAddress: '',
+  companyPhone: '',
   companyEmail: 'accounts@tradelogix.in',
-  gstin: '27AAACT9921M1ZT',
-  panNumber: 'AAACT9921M',
-  cinNumber: 'U72900MH2024PTC123456',
-  warehouseLocation: 'Mumbai Central Fulfillment Hub (WH-01)',
+  gstin: '',
+  panNumber: '',
+  cinNumber: '',
+  warehouseLocation: '',
   supportEmail: 'support@tradelogix.in',
   websiteUrl: 'https://tradelogix.in',
   currencySymbol: '₹',
-  hideOutOfStock: true,
+  hideOutOfStock: false,
   minOrderAmountEnabled: true,
   minOrderAmount: 5000,
 };
@@ -328,13 +329,14 @@ export const DEFAULT_EMAIL_TEMPLATES = [
   <p style="font-size: 14px; color: #334155; line-height: 1.6;">Thank you for your interest in partnering with <strong>{companyName}</strong>. Following a review of your business registration credentials, we regret to inform you that we are unable to approve your wholesale account at this time.</p>
   <div style="background: #fff1f2; border: 1px solid #ffe4e6; border-radius: 8px; padding: 16px; margin: 20px 0;">
     <p style="margin: 4px 0; font-size: 13px; color: #9f1239;"><strong>Account Status:</strong> Application Rejected</p>
-    <p style="margin: 4px 0; font-size: 13px; color: #9f1239;">If you believe this decision was made in error or if you have updated GSTIN/business certificates to provide, please contact our support desk.</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #9f1239;"><strong>Reason:</strong> {rejectionReason}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #9f1239;">You can sign in at {portalUrl} to correct your details and resubmit your application, or contact our support desk if you believe this decision was made in error.</p>
   </div>
   <div style="margin-top: 28px; padding-top: 16px; border-top: 1px solid #f1f5f9; color: #64748b; font-size: 12px;">
     <p style="margin: 0;">Warm regards,<br><strong>{companyName}</strong> Compliance Desk<br>Email: {supportEmail}</p>
   </div>
 </div>`,
-    variables: ['customerName', 'companyName', 'supportEmail'],
+    variables: ['customerName', 'companyName', 'supportEmail', 'rejectionReason', 'portalUrl'],
     enabled: true,
   },
   {
@@ -386,6 +388,174 @@ export const DEFAULT_EMAIL_TEMPLATES = [
     variables: ['customerName', 'companyName', 'supportEmail'],
     enabled: true,
   },
+  // Order confirmation / cancellation / refund workflow (mirrors backend order-workflow-email-templates.ts)
+  {
+    templateKey: 'order_confirmed',
+    name: 'Confirmed',
+    description: 'Sent to customer when an admin confirms the order (stock reserved, payment/terms accepted) before warehouse processing starts.',
+    category: 'customer',
+    subject: 'Your Order #{orderId} is Confirmed - {companyName}',
+    bodyHtml: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+  <div style="border-bottom: 2px solid #10b981; padding-bottom: 16px; margin-bottom: 20px;">
+    <h2 style="color: #047857; margin: 0; font-size: 20px;">Confirmed</h2>
+    <span style="color: #64748b; font-size: 13px;">Your order has been reviewed and accepted</span>
+  </div>
+  <p style="font-size: 14px; color: #334155;">Dear <strong>{customerName}</strong>,</p>
+  <p style="font-size: 14px; color: #334155;">Thank you for your order. We're pleased to confirm that order <strong>#{orderId}</strong> has been accepted and your items are reserved.</p>
+  <div style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 8px; padding: 16px; margin: 20px 0;">
+    <p style="margin: 4px 0; font-size: 13px; color: #065f46;"><strong>Order Date:</strong> {orderDate}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #065f46;"><strong>Order Value:</strong> {totalAmount}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #065f46;"><strong>Payment Method:</strong> {paymentMethod}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #065f46;"><strong>Delivery To:</strong> {shippingAddress}</p>
+  </div>
+  <p style="font-size: 13px; color: #475569;">Our warehouse team will begin packing shortly. You'll receive another update with tracking details once your consignment is dispatched.</p>
+  <p style="font-size: 13px; color: #475569;">Questions? Reach us at <a href="mailto:{supportEmail}" style="color: #2563eb; font-weight: bold;">{supportEmail}</a>.</p>
+  <div style="margin-top: 28px; padding-top: 16px; border-top: 1px solid #f1f5f9; color: #64748b; font-size: 12px;">
+    <p style="margin: 0;">Best regards,<br><strong>{companyName}</strong> Order Desk</p>
+  </div>
+</div>`,
+    variables: ['orderId', 'customerName', 'orderDate', 'totalAmount', 'paymentMethod', 'shippingAddress', 'supportEmail', 'companyName'],
+    enabled: true,
+  },
+  {
+    templateKey: 'order_cancelled_payment_failed',
+    name: 'Order Cancelled — Payment Not Received',
+    description: 'Sent to customer when an admin cancels an order because payment failed or was not received. No refund is involved.',
+    category: 'customer',
+    subject: 'Order #{orderId} Cancelled — Payment Not Received - {companyName}',
+    bodyHtml: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+  <div style="border-bottom: 2px solid #ef4444; padding-bottom: 16px; margin-bottom: 20px;">
+    <h2 style="color: #b91c1c; margin: 0; font-size: 20px;">Order Cancelled — Payment Not Received</h2>
+    <span style="color: #64748b; font-size: 13px;">Order Status Update</span>
+  </div>
+  <p style="font-size: 14px; color: #334155;">Dear <strong>{customerName}</strong>,</p>
+  <p style="font-size: 14px; color: #334155;">We were unable to receive payment for your order <strong>#{orderId}</strong>, so it has been cancelled and the reserved items have been released.</p>
+  <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 16px; margin: 20px 0;">
+    <p style="margin: 4px 0; font-size: 13px; color: #991b1b;"><strong>Reason:</strong> {cancelReason}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #991b1b;"><strong>Order Value:</strong> {totalAmount}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #991b1b;"><strong>Payment Method:</strong> {paymentMethod}</p>
+  </div>
+  <p style="font-size: 13px; color: #475569;">No amount has been charged for this order. If money was debited from your account, please reply with your transaction reference and we'll investigate right away.</p>
+  <p style="font-size: 13px; color: #475569;">You're welcome to place the order again at any time. For help, contact <a href="mailto:{supportEmail}" style="color: #2563eb; font-weight: bold;">{supportEmail}</a>.</p>
+  <div style="margin-top: 28px; padding-top: 16px; border-top: 1px solid #f1f5f9; color: #64748b; font-size: 12px;">
+    <p style="margin: 0;">Sincerely,<br><strong>{companyName}</strong> Customer Care</p>
+  </div>
+</div>`,
+    variables: ['orderId', 'customerName', 'cancelReason', 'totalAmount', 'paymentMethod', 'supportEmail', 'companyName'],
+    enabled: true,
+  },
+  {
+    templateKey: 'order_cancelled_refund_initiated',
+    name: 'Order Cancelled — Refund Initiated',
+    description: 'Sent to customer when an order is cancelled at their request (e.g. delivery delay) and a refund of the paid amount has been initiated.',
+    category: 'customer',
+    subject: 'Order #{orderId} Cancelled — Refund of {refundAmount} Initiated - {companyName}',
+    bodyHtml: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+  <div style="border-bottom: 2px solid #f59e0b; padding-bottom: 16px; margin-bottom: 20px;">
+    <h2 style="color: #b45309; margin: 0; font-size: 20px;">Order Cancelled — Refund Initiated</h2>
+    <span style="color: #64748b; font-size: 13px;">Cancellation & Refund Update</span>
+  </div>
+  <p style="font-size: 14px; color: #334155;">Dear <strong>{customerName}</strong>,</p>
+  <p style="font-size: 14px; color: #334155;">As requested, your order <strong>#{orderId}</strong> has been cancelled. We've started processing a refund for the amount you paid.</p>
+  <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 16px; margin: 20px 0;">
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Reason:</strong> {cancelReason}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Order Value:</strong> {totalAmount}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Refund Amount:</strong> <span style="font-weight: bold;">{refundAmount}</span></p>
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Expected Timeline:</strong> {refundTimeline}</p>
+  </div>
+  <p style="font-size: 13px; color: #475569;">The refund will be sent to your original payment method or registered bank account. We'll email you the transaction reference as soon as it has been processed.</p>
+  <p style="font-size: 13px; color: #475569;">We're sorry for the inconvenience. For any questions, contact <a href="mailto:{supportEmail}" style="color: #2563eb; font-weight: bold;">{supportEmail}</a>.</p>
+  <div style="margin-top: 28px; padding-top: 16px; border-top: 1px solid #f1f5f9; color: #64748b; font-size: 12px;">
+    <p style="margin: 0;">Sincerely,<br><strong>{companyName}</strong> Customer Care</p>
+  </div>
+</div>`,
+    variables: ['orderId', 'customerName', 'cancelReason', 'totalAmount', 'refundAmount', 'refundTimeline', 'supportEmail', 'companyName'],
+    enabled: true,
+  },
+  {
+    templateKey: 'order_refund_processed',
+    name: 'Refund Processed',
+    description: 'Sent to customer once an admin records that the manual refund for a cancelled order has been paid out.',
+    category: 'customer',
+    subject: 'Refund of {refundAmount} Processed for Order #{orderId} - {companyName}',
+    bodyHtml: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+  <div style="border-bottom: 2px solid #10b981; padding-bottom: 16px; margin-bottom: 20px;">
+    <h2 style="color: #047857; margin: 0; font-size: 20px;">Your Refund Has Been Processed</h2>
+    <span style="color: #64748b; font-size: 13px;">Refund Confirmation</span>
+  </div>
+  <p style="font-size: 14px; color: #334155;">Dear <strong>{customerName}</strong>,</p>
+  <p style="font-size: 14px; color: #334155;">The refund for your cancelled order <strong>#{orderId}</strong> has been processed.</p>
+  <div style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 8px; padding: 16px; margin: 20px 0;">
+    <p style="margin: 4px 0; font-size: 13px; color: #065f46;"><strong>Refund Amount:</strong> <span style="font-weight: bold;">{refundAmount}</span></p>
+    <p style="margin: 4px 0; font-size: 13px; color: #065f46;"><strong>Refund Method:</strong> {refundMethod}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #065f46;"><strong>Transaction Reference:</strong> {refundReference}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #065f46;"><strong>Processed On:</strong> {refundedDate}</p>
+  </div>
+  <p style="font-size: 13px; color: #475569;">Depending on your bank, it may take 2–3 business days for the amount to reflect in your account. If you don't see it after that, please share the reference above with your bank or contact us at <a href="mailto:{supportEmail}" style="color: #2563eb; font-weight: bold;">{supportEmail}</a>.</p>
+  <div style="margin-top: 28px; padding-top: 16px; border-top: 1px solid #f1f5f9; color: #64748b; font-size: 12px;">
+    <p style="margin: 0;">Sincerely,<br><strong>{companyName}</strong> Accounts Team</p>
+  </div>
+</div>`,
+    variables: ['orderId', 'customerName', 'refundAmount', 'refundMethod', 'refundReference', 'refundedDate', 'supportEmail', 'companyName'],
+    enabled: true,
+  },
+  {
+    templateKey: 'admin_refund_pending',
+    name: 'Admin Refund Action Required',
+    description: 'Sent to admin notification recipients when a customer-requested cancellation needs a manual refund to be processed.',
+    category: 'admin',
+    subject: '[ACTION REQUIRED] Refund {refundAmount} for Cancelled Order #{orderId}',
+    bodyHtml: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+  <div style="border-bottom: 2px solid #d97706; padding-bottom: 16px; margin-bottom: 20px;">
+    <h2 style="color: #d97706; margin: 0; font-size: 20px;">Manual Refund Required</h2>
+    <span style="color: #64748b; font-size: 13px;">Customer-Requested Cancellation</span>
+  </div>
+  <p style="font-size: 14px; color: #334155;">Order <strong>#{orderId}</strong> was cancelled at the customer's request. Please process the refund below and record the transaction reference on the order page.</p>
+  <div style="background: #fffbeb; border: 1px solid #fef3c7; border-radius: 8px; padding: 16px; margin: 20px 0;">
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Customer:</strong> {customerName}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Refund Amount:</strong> <span style="font-weight: bold;">{refundAmount}</span></p>
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Order Value:</strong> {totalAmount}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Original Payment:</strong> {paymentMethod}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Payment Reference:</strong> {paymentReference}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #92400e;"><strong>Cancellation Reason:</strong> {cancelReason}</p>
+  </div>
+  <div style="margin-top: 24px;">
+    <a href="{adminOrderUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; padding: 12px 20px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 13px;">Open Order in Admin Panel</a>
+  </div>
+</div>`,
+    variables: ['orderId', 'customerName', 'refundAmount', 'totalAmount', 'paymentMethod', 'paymentReference', 'cancelReason', 'adminOrderUrl', 'companyName'],
+    enabled: true,
+  },
+  {
+    templateKey: 'cart_link_shared',
+    name: 'Cart Link',
+    description: 'Sent from Cart Links when an admin emails a prepared cart to a customer. Opening the link fills their cart with these products and takes them to checkout.',
+    category: 'customer',
+    subject: 'Your order is ready to check out - {companyName}',
+    bodyHtml: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+  <div style="border-bottom: 2px solid #4f46e5; padding-bottom: 16px; margin-bottom: 20px;">
+    <h2 style="color: #4338ca; margin: 0; font-size: 20px;">Your order is ready</h2>
+    <span style="color: #64748b; font-size: 13px;">We've put the products in a cart for you</span>
+  </div>
+  <p style="font-size: 14px; color: #334155;">Dear <strong>{customerName}</strong>,</p>
+  <p style="font-size: 14px; color: #334155;">We've prepared an order for you: <strong>{itemCount} product(s), {unitCount} unit(s)</strong>. Open the link below to review it and check out.</p>
+  <div style="background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 16px; margin: 20px 0;">
+    <p style="margin: 4px 0; font-size: 13px; color: #3730a3;"><strong>Products:</strong> {productList}</p>
+    <p style="margin: 4px 0; font-size: 13px; color: #3730a3;"><strong>Estimated Total:</strong> {estimatedTotal} (incl. GST)</p>
+  </div>
+  <p style="text-align: center; margin: 24px 0;">
+    <a href="{cartLink}" style="display: inline-block; background: #4f46e5; color: #ffffff; text-decoration: none; font-weight: bold; font-size: 14px; padding: 12px 24px; border-radius: 8px;">Review and check out</a>
+  </p>
+  <p style="font-size: 12px; color: #64748b;">If the button doesn't work, copy this link into your browser: <a href="{cartLink}" style="color: #2563eb;">{cartLink}</a></p>
+  <p style="font-size: 13px; color: #475569;">Sign in with your registered mobile number when asked. Opening the link replaces what is currently in your cart with these products. Final prices are confirmed at checkout.</p>
+  <p style="font-size: 13px; color: #475569;">Questions? Reach us at <a href="mailto:{supportEmail}" style="color: #2563eb; font-weight: bold;">{supportEmail}</a>.</p>
+  <div style="margin-top: 28px; padding-top: 16px; border-top: 1px solid #f1f5f9; color: #64748b; font-size: 12px;">
+    <p style="margin: 0;">Best regards,<br><strong>{companyName}</strong> Sales Team</p>
+  </div>
+</div>`,
+    variables: ['customerName', 'itemCount', 'unitCount', 'productList', 'estimatedTotal', 'cartLink', 'supportEmail', 'companyName'],
+    enabled: true,
+  },
 ];
 
 /**
@@ -393,7 +563,9 @@ export const DEFAULT_EMAIL_TEMPLATES = [
  */
 export async function fetchPlatformSettingsApi() {
   try {
-    const res = await fetch(`${API_URL}/api/admin/settings/platform`, {
+    // Public read used by the storefront (footer, about/contact/policy pages, invoices);
+    // saving goes through the admin-only /api/logix-portal path
+    const res = await fetch(`${API_URL}/api/settings/platform`, {
       headers: { 'Content-Type': 'application/json' },
     });
     if (res.ok) {
@@ -411,7 +583,7 @@ export async function fetchPlatformSettingsApi() {
  */
 export async function savePlatformSettingsApi(payload) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/settings/platform`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/settings/platform`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -433,7 +605,7 @@ export async function savePlatformSettingsApi(payload) {
  */
 export async function fetchSmtpSettingsApi() {
   try {
-    const res = await fetch(`${API_URL}/api/admin/settings/smtp`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/settings/smtp`, {
       headers: { 'Content-Type': 'application/json' },
     });
     if (res.ok) {
@@ -451,7 +623,7 @@ export async function fetchSmtpSettingsApi() {
  */
 export async function saveSmtpSettingsApi(payload) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/settings/smtp`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/settings/smtp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -473,7 +645,7 @@ export async function saveSmtpSettingsApi(payload) {
  */
 export async function sendTestSmtpEmailApi(targetEmail, smtpConfig = {}) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/settings/smtp/test`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/settings/smtp/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetEmail, ...smtpConfig }),
@@ -519,7 +691,7 @@ export async function uploadCompanyLogoApi(file) {
  */
 export async function fetchEmailTemplatesApi() {
   try {
-    const res = await fetch(`${API_URL}/api/admin/settings/email-templates`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/settings/email-templates`, {
       headers: { 'Content-Type': 'application/json' },
     });
     if (res.ok) {
@@ -537,7 +709,7 @@ export async function fetchEmailTemplatesApi() {
  */
 export async function saveEmailTemplateApi(templateKey, payload) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/settings/email-templates/${encodeURIComponent(templateKey)}`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/settings/email-templates/${encodeURIComponent(templateKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -559,7 +731,7 @@ export async function saveEmailTemplateApi(templateKey, payload) {
  */
 export async function resetEmailTemplateApi(templateKey) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/settings/email-templates/${encodeURIComponent(templateKey)}/reset`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/settings/email-templates/${encodeURIComponent(templateKey)}/reset`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
@@ -578,8 +750,8 @@ export const DEFAULT_FOOTER_SETTINGS = {
   brandLogo: 'http://localhost:6543/uploads/1788592719273-logo.jpeg',
   brandDescription: 'Empowering global B2B & retail commerce with scalable hardware solutions and verified OEM partnerships.',
   supportEmail: 'sales@tradelogix.in',
-  supportPhone: '+91 98201 45892',
-  supportAddress: '804, Prime Corporate Park, Marol, Andheri East, Mumbai, Maharashtra - 400059',
+  supportPhone: '',
+  supportAddress: '',
   workingHours: 'Mon - Sat: 9:30 AM - 6:30 PM IST',
   copyrightText: '© 2026 TradeLogix Wholesale Commerce. All rights reserved.',
   bottomNotice: 'ISO 9001:2015 Certified Wholesale Distributor • GST Registered Entity • 256-bit SSL Encrypted',
@@ -646,7 +818,7 @@ export async function fetchFooterSettingsApi() {
  */
 export async function saveFooterSettingsApi(payload) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/settings/footer`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/settings/footer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

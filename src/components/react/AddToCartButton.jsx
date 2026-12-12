@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { addToCart, cartItems, getAvailableStock } from '../../store/cartStore.js';
 import { ShoppingCart, Check, Plus, Minus } from 'lucide-react';
+import QuantityInput from './QuantityInput.jsx';
 import { useStore } from '@nanostores/react';
 import { userStore } from '../../store/authStore.js';
 
@@ -33,7 +34,7 @@ export default function AddToCartButton({ product, showVariantSelector = false, 
     if (!canAdd) return;
     const toAdd = Math.min(quantity, availableToAdd);
     if (toAdd <= 0) return;
-    addToCart(product, toAdd, selectedVariant);
+    if (addToCart(product, toAdd, selectedVariant) === false) return;
     setAdded(true);
     setTimeout(() => setAdded(false), 2000);
   };
@@ -135,9 +136,14 @@ export default function AddToCartButton({ product, showVariantSelector = false, 
             >
               <Minus className="w-4 h-4" />
             </button>
-            <span className="w-8 text-center text-sm font-bold text-slate-900">
-              {availableToAdd <= 0 ? 0 : quantity}
-            </span>
+            <QuantityInput
+              value={availableToAdd <= 0 ? 0 : quantity}
+              max={availableToAdd}
+              onCommit={setQuantity}
+              disabled={availableToAdd <= 0}
+              maxMessage={(n) => (inCart > 0 ? `Only ${n} more can be added (${inCart} already in cart).` : `Only ${n} available in stock.`)}
+              className="w-10 py-1 text-sm font-bold text-slate-900"
+            />
             <button
               type="button"
               onClick={() => setQuantity(Math.min(availableToAdd, quantity + 1))}

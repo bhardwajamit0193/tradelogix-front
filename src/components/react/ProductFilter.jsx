@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Search, SlidersHorizontal, Grid, List, ArrowUpDown, RotateCcw,
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, PackageOpen,
@@ -10,7 +10,23 @@ import { formatPrice } from '../../utils/formatters.js';
 import { useStore } from '@nanostores/react';
 import { userStore } from '../../store/authStore.js';
 
+// Returns prev unchanged when next has the same values, so effects keyed on the array don't re-run
+const keepIfSame = (next) => (prev) =>
+  prev.length === next.length && prev.every((v, i) => v === next[i]) ? prev : next;
+
 const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
+
+// Same rule as the server's ?brand= filter (products.service listProducts): the brand spec, product
+// name or a tag contains the brand. Counts and client-side filtering must agree with the server results.
+function productMatchesBrand(p, brandLower) {
+  if (!brandLower) return false;
+  const specs = Array.isArray(p.specifications) ? p.specifications : [];
+  const brandSpec = specs.find((s) => s && s.key && s.key.toLowerCase().trim() === 'brand');
+  const specVal = brandSpec && brandSpec.value ? String(brandSpec.value).toLowerCase() : '';
+  if (specVal.includes(brandLower)) return true;
+  if ((p.name || '').toLowerCase().includes(brandLower)) return true;
+  return (p.tags || []).some((t) => String(t?.name ?? t ?? '').toLowerCase().includes(brandLower));
+}
 
 export default function ProductFilter({ initialCategory = 'All' }) {
   const user = useStore(userStore);
@@ -33,7 +49,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [maxPrice, setMaxPrice] = useState(250000);
   const [inStockOnly, setInStockOnly] = useState(false);
-  const [sortBy, setSortBy] = useState('featured');
+  const [sortBy, setSortBy] = useState('newest');
   const [viewMode, setViewMode] = useState('grid');
 
   // Pagination States
@@ -46,8 +62,12 @@ export default function ProductFilter({ initialCategory = 'All' }) {
   const [productsList, setProductsList] = useState([]);
   const [categoryList, setCategoryList] = useState([]);
   const [isCategoriesLoading, setIsCategoriesLoading] = useState(true);
+  const [brandsList, setBrandsList] = useState([]);
+  const [isBrandsLoading, setIsBrandsLoading] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
+
+  const isUrlInitialized = useRef(false);
 
   // Sync initial query params from URL
   useEffect(() => {
@@ -60,9 +80,11 @@ export default function ProductFilter({ initialCategory = 'All' }) {
       const ram = params.get('ram');
       const storage = params.get('storage');
       const tag = params.get('tag');
+      const p = params.get('page');
+      const l = params.get('limit');
 
       if (cat && cat !== 'All' && cat !== 'all') {
-        setSelectedCategories(cat.split(',').map(s => s.trim()).filter(Boolean));
+        setSelectedCategories(keepIfSame(cat.split(',').map(s => s.trim()).filter(Boolean)));
       }
       if (search) {
         setSearchQuery(search);
@@ -72,19 +94,124 @@ export default function ProductFilter({ initialCategory = 'All' }) {
         setSelectedTag(tag.trim());
       }
       if (brand && brand !== 'All') {
-        setSelectedBrands(brand.split(',').map(s => s.trim()).filter(Boolean));
+        setSelectedBrands(keepIfSame(brand.split(',').map(s => s.trim()).filter(Boolean)));
       }
       if (processor && processor !== 'All') {
-        setSelectedProcessors(processor.split(',').map(s => s.trim()).filter(Boolean));
+        setSelectedProcessors(keepIfSame(processor.split(',').map(s => s.trim()).filter(Boolean)));
       }
       if (ram && ram !== 'All') {
-        setSelectedRams(ram.split(',').map(s => s.trim()).filter(Boolean));
+        setSelectedRams(keepIfSame(ram.split(',').map(s => s.trim()).filter(Boolean)));
       }
       if (storage && storage !== 'All') {
-        setSelectedStorages(storage.split(',').map(s => s.trim()).filter(Boolean));
+        setSelectedStorages(keepIfSame(storage.split(',').map(s => s.trim()).filter(Boolean)));
       }
+      if (p && !isNaN(Number(p))) {
+        setPage(Math.max(1, Number(p)));
+      }
+      if (l && !isNaN(Number(l))) {
+        setLimit(Math.max(1, Number(l)));
+      }
+      isUrlInitialized.current = true;
     }
   }, []);
+
+  // Synchronize active filters & pagination to URL query string in real-time
+  useEffect(() => {
+    if (!isUrlInitialized.current) return;
+    if (typeof window === 'undefined') return;
+
+    const url = new URL(window.location.href);
+
+    if (selectedCategories.length > 0) {
+      url.searchParams.set('category', selectedCategories.join(','));
+    } else {
+      url.searchParams.delete('category');
+    }
+
+    if (selectedBrands.length > 0) {
+      url.searchParams.set('brand', selectedBrands.join(','));
+    } else {
+      url.searchParams.delete('brand');
+    }
+
+    if (selectedProcessors.length > 0) {
+      url.searchParams.set('processor', selectedProcessors.join(','));
+    } else {
+      url.searchParams.delete('processor');
+    }
+
+    if (selectedRams.length > 0) {
+      url.searchParams.set('ram', selectedRams.join(','));
+    } else {
+      url.searchParams.delete('ram');
+    }
+
+    if (selectedStorages.length > 0) {
+      url.searchParams.set('storage', selectedStorages.join(','));
+    } else {
+      url.searchParams.delete('storage');
+    }
+
+    if (selectedTag && selectedTag !== 'All') {
+      url.searchParams.set('tag', selectedTag);
+    } else {
+      url.searchParams.delete('tag');
+    }
+
+    if (debouncedSearch.trim()) {
+      url.searchParams.set('search', debouncedSearch.trim());
+    } else {
+      url.searchParams.delete('search');
+    }
+
+    if (maxPrice < 250000) {
+      url.searchParams.set('maxPrice', String(maxPrice));
+    } else {
+      url.searchParams.delete('maxPrice');
+    }
+
+    if (inStockOnly) {
+      url.searchParams.set('inStockOnly', 'true');
+    } else {
+      url.searchParams.delete('inStockOnly');
+    }
+
+    if (sortBy && sortBy !== 'newest') {
+      url.searchParams.set('sortBy', sortBy);
+    } else {
+      url.searchParams.delete('sortBy');
+    }
+
+    if (page > 1) {
+      url.searchParams.set('page', String(page));
+    } else {
+      url.searchParams.delete('page');
+    }
+
+    if (limit !== 12) {
+      url.searchParams.set('limit', String(limit));
+    } else {
+      url.searchParams.delete('limit');
+    }
+
+    const newQueryString = url.searchParams.toString();
+    const newPath = url.pathname + (newQueryString ? `?${newQueryString}` : '');
+    // Keep history.state: Astro's view-transition router stores its own entry state there
+    window.history.replaceState(window.history.state, '', newPath);
+  }, [
+    selectedCategories,
+    selectedBrands,
+    selectedProcessors,
+    selectedRams,
+    selectedStorages,
+    selectedTag,
+    debouncedSearch,
+    maxPrice,
+    inStockOnly,
+    sortBy,
+    page,
+    limit,
+  ]);
 
   // Debounce search input
   useEffect(() => {
@@ -95,7 +222,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Load Categories Dynamically from API
+  // Load Categories Dynamically from API (Only categories with active products)
   useEffect(() => {
     let isMounted = true;
     async function loadCategories() {
@@ -108,11 +235,12 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           if (Array.isArray(items) && isMounted) {
             setCategoryList(
               items
-                .filter((c) => c && c.name && c.name.toLowerCase() !== 'all')
+                .filter((c) => c && c.name && c.name.toLowerCase() !== 'all' && (c.productCount === undefined || c.productCount > 0))
                 .map((c) => ({
                   id: c.id,
                   name: c.name,
                   slug: c.slug || c.name.toLowerCase().replace(/\s+/g, '-'),
+                  productCount: c.productCount,
                 }))
             );
           }
@@ -127,8 +255,44 @@ export default function ProductFilter({ initialCategory = 'All' }) {
     return () => { isMounted = false; };
   }, []);
 
+  // Load Brands Dynamically from API (Only brands with active products)
+  useEffect(() => {
+    let isMounted = true;
+    async function loadBrands() {
+      setIsBrandsLoading(true);
+      try {
+        const res = await fetch(`${API_URL}/api/all-brands`);
+        if (res.ok) {
+          const json = await res.json();
+          const items = json?.data || json || [];
+          if (Array.isArray(items) && isMounted) {
+            setBrandsList(
+              items
+                .filter((b) => b && b.name && (b.productCount === undefined || b.productCount > 0))
+                .map((b) => ({
+                  id: b.id,
+                  name: b.name,
+                  slug: b.slug,
+                  productCount: b.productCount,
+                }))
+            );
+          }
+        }
+      } catch (err) {
+        console.warn('Failed to load brands from API:', err);
+      } finally {
+        if (isMounted) setIsBrandsLoading(false);
+      }
+    }
+    loadBrands();
+    return () => { isMounted = false; };
+  }, []);
+
   // Fetch Products Dynamically with Server-Side Pagination & Filters
+  const latestProductsRequest = useRef(0);
   const fetchProducts = useCallback(async () => {
+    const requestId = ++latestProductsRequest.current;
+    const isStale = () => requestId !== latestProductsRequest.current;
     setIsLoading(true);
     setError(null);
     try {
@@ -180,6 +344,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
       }
 
       const json = await res.json();
+      if (isStale()) return;
       const items = json?.data || json?.items || [];
       const total = json?.pagination?.total ?? json?.total ?? items.length;
       const totalP = json?.pagination?.totalPages ?? json?.totalPages ?? (Math.ceil(total / limit) || 1);
@@ -188,13 +353,14 @@ export default function ProductFilter({ initialCategory = 'All' }) {
       setTotalCount(total);
       setTotalPages(totalP);
     } catch (err) {
+      if (isStale()) return;
       console.error('Error fetching shop products:', err);
       setError(err.message);
       setProductsList([]);
       setTotalCount(0);
       setTotalPages(1);
     } finally {
-      setIsLoading(false);
+      if (!isStale()) setIsLoading(false);
     }
   }, [
     page, limit, debouncedSearch, selectedCategories,
@@ -206,37 +372,109 @@ export default function ProductFilter({ initialCategory = 'All' }) {
     fetchProducts();
   }, [fetchProducts]);
 
-  // Extract dynamically available options from current catalog products & presets
+  // Facet source: all products in the selected categories (or whole catalog), ignoring other filters
+  // and pagination, so filter options stay stable and are scoped to the chosen categories.
+  const [facetProducts, setFacetProducts] = useState(null);
+  const [isFacetsLoading, setIsFacetsLoading] = useState(true);
+  const categoryKey = selectedCategories.join(',');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setIsFacetsLoading(true);
+    const params = new URLSearchParams();
+    if (categoryKey) params.set('category', categoryKey);
+    const getJson = (url) =>
+      fetch(url, { signal: controller.signal }).then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))));
+    // All products in the categories (not just page 1), so every brand and its count is included.
+    // Older backends without /product-facets: fall back to the largest page the list endpoint allows.
+    getJson(`${API_URL}/api/shop/product-facets?${params.toString()}`)
+      .catch((err) => {
+        if (err.name === 'AbortError') throw err;
+        const fallback = new URLSearchParams(params);
+        fallback.set('limit', '100');
+        return getJson(`${API_URL}/api/shop/products?${fallback.toString()}`);
+      })
+      .then((json) => {
+        const items = json?.data || json?.items || [];
+        setFacetProducts(Array.isArray(items) ? items : []);
+        setIsFacetsLoading(false);
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError') return;
+        console.warn('Failed to load filter facets:', err);
+        setFacetProducts(null); // fall back to the current page of products
+        setIsFacetsLoading(false);
+      });
+    return () => controller.abort();
+  }, [categoryKey]);
+
+  const facetSource = facetProducts || productsList;
+  const isCategoryScoped = selectedCategories.length > 0;
+
+  // Extract dynamically available options from category-scoped catalog products & verified brands
   const availableBrands = useMemo(() => {
-    const brandsSet = new Set(['HP', 'Dell', 'Lenovo', 'Apple', 'Asus', 'Acer', 'Samsung']);
-    productsList.forEach((p) => {
+    const brandsMap = new Map();
+
+    // 1. From API brands list (global) — only when no category is selected; otherwise brands are
+    //    derived purely from products inside the selected categories
+    (isCategoryScoped ? [] : brandsList).forEach((b) => {
+      if (b && b.name && (b.productCount === undefined || b.productCount > 0)) {
+        brandsMap.set(b.name, b.productCount);
+      }
+    });
+
+    // 2. Also ensure any brand explicitly specified on current catalog products is accounted for
+    facetSource.forEach((p) => {
       (p.specifications || []).forEach((s) => {
         if (s && s.key && s.key.toLowerCase().trim() === 'brand' && s.value) {
-          brandsSet.add(s.value.trim());
+          const val = s.value.trim();
+          if (val && !brandsMap.has(val)) {
+            brandsMap.set(val, undefined);
+          }
         }
       });
       const lowerName = (p.name || '').toLowerCase();
-      if (lowerName.includes('hp')) brandsSet.add('HP');
-      if (lowerName.includes('dell')) brandsSet.add('Dell');
-      if (lowerName.includes('lenovo')) brandsSet.add('Lenovo');
-      if (lowerName.includes('apple') || lowerName.includes('macbook')) brandsSet.add('Apple');
-      if (lowerName.includes('asus')) brandsSet.add('Asus');
-      if (lowerName.includes('acer')) brandsSet.add('Acer');
-      if (lowerName.includes('samsung')) brandsSet.add('Samsung');
+      // Match common brand names only if actually present in product title
+      ['HP', 'Dell', 'Lenovo', 'Apple', 'Asus', 'Acer', 'Samsung'].forEach((bName) => {
+        const regex = new RegExp(`(^|[^a-zA-Z0-9])${bName}([^a-zA-Z0-9]|$)`, 'i');
+        if (regex.test(lowerName) && !brandsMap.has(bName)) {
+          brandsMap.set(bName, undefined);
+        }
+      });
     });
-    return Array.from(brandsSet);
-  }, [productsList]);
+
+    // One entry per brand regardless of case ("HP" / "Hp"); the first spelling seen wins
+    const seen = new Set();
+    return Array.from(brandsMap.keys()).filter((b) => {
+      const k = b.trim().toLowerCase();
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }, [brandsList, facetSource, isCategoryScoped]);
+
+  // Per-brand product counts within the selected categories (brand spec, else brand name in title)
+  const scopedBrandCounts = useMemo(() => {
+    const counts = new Map();
+    availableBrands.forEach((b) => {
+      const lower = b.toLowerCase();
+      counts.set(lower, facetSource.filter((p) => productMatchesBrand(p, lower)).length);
+    });
+    return counts;
+  }, [availableBrands, facetSource]);
+
+  // Brands shown in the sidebar: those with at least one product (selected ones always stay visible),
+  // most products first
+  const visibleBrands = useMemo(() => {
+    if (!facetProducts) return availableBrands;
+    return availableBrands
+      .filter((b) => (scopedBrandCounts.get(b.toLowerCase()) || 0) > 0 || selectedBrands.includes(b))
+      .sort((a, b) => (scopedBrandCounts.get(b.toLowerCase()) || 0) - (scopedBrandCounts.get(a.toLowerCase()) || 0));
+  }, [availableBrands, scopedBrandCounts, facetProducts, selectedBrands]);
 
   const availableProcessors = useMemo(() => {
-    const procsSet = new Set([
-      'Intel Core i3',
-      'Intel Core i5',
-      'Intel Core i7',
-      'Intel Core i9',
-      'AMD Ryzen 5',
-      'AMD Ryzen 7',
-    ]);
-    productsList.forEach((p) => {
+    const procsSet = new Set();
+    facetSource.forEach((p) => {
       (p.specifications || []).forEach((s) => {
         if (
           s &&
@@ -256,11 +494,11 @@ export default function ProductFilter({ initialCategory = 'All' }) {
       if (lowerName.includes('ryzen 7')) procsSet.add('AMD Ryzen 7');
     });
     return Array.from(procsSet);
-  }, [productsList]);
+  }, [facetSource]);
 
   const availableRams = useMemo(() => {
-    const ramSet = new Set(['4 GB', '8 GB', '16 GB', '32 GB', '64 GB']);
-    productsList.forEach((p) => {
+    const ramSet = new Set();
+    facetSource.forEach((p) => {
       (p.specifications || []).forEach((s) => {
         if (
           s &&
@@ -271,13 +509,16 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           ramSet.add(s.value.trim());
         }
       });
+      const lowerName = (p.name || '').toLowerCase();
+      const ramMatch = lowerName.match(/\b(4|8|16|32|64)\s*gb\b/i);
+      if (ramMatch) ramSet.add(`${ramMatch[1]} GB`);
     });
     return Array.from(ramSet);
-  }, [productsList]);
+  }, [facetSource]);
 
   const availableStorages = useMemo(() => {
-    const storageSet = new Set(['128 GB', '256 GB', '512 GB', '1 TB', '2 TB']);
-    productsList.forEach((p) => {
+    const storageSet = new Set();
+    facetSource.forEach((p) => {
       (p.specifications || []).forEach((s) => {
         if (
           s &&
@@ -291,46 +532,45 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           storageSet.add(s.value.trim());
         }
       });
+      const lowerName = (p.name || '').toLowerCase();
+      const storageMatch = lowerName.match(/\b(128|256|512)\s*gb\b/i) || lowerName.match(/\b(1|2)\s*tb\b/i);
+      if (storageMatch) storageSet.add(storageMatch[0].toUpperCase());
     });
     return Array.from(storageSet);
-  }, [productsList]);
+  }, [facetSource]);
+
+  // Section visibility: hide technical filters that have no values in the selected categories
+  // (e.g. Processor/RAM/Storage for Audio). Always shown when browsing the whole catalog.
+  const brandsLoading = isBrandsLoading || (isCategoryScoped && isFacetsLoading);
+  const showBrandFilter = !isCategoryScoped || isFacetsLoading || availableBrands.length > 0;
+  const showProcessorFilter = !isCategoryScoped || isFacetsLoading || availableProcessors.length > 0;
+  const showRamFilter = !isCategoryScoped || isFacetsLoading || availableRams.length > 0;
+  const showStorageFilter = !isCategoryScoped || isFacetsLoading || availableStorages.length > 0;
+
+  // Drop selections that no longer exist in the selected categories (prevents invisible active filters)
+  useEffect(() => {
+    if (!isCategoryScoped || isFacetsLoading || !facetProducts) return;
+    const prune = (setter, available) =>
+      setter((prev) => {
+        const next = prev.filter((v) => available.includes(v));
+        return next.length === prev.length ? prev : next;
+      });
+    prune(setSelectedBrands, availableBrands);
+    prune(setSelectedProcessors, availableProcessors);
+    prune(setSelectedRams, availableRams);
+    prune(setSelectedStorages, availableStorages);
+  }, [isCategoryScoped, isFacetsLoading, facetProducts, availableBrands, availableProcessors, availableRams, availableStorages]);
 
   // Client-side filtering ensures instant feedback even if backend is serving cached page
   const filteredProducts = useMemo(() => {
     return productsList.filter((p) => {
       const specs = Array.isArray(p.specifications) ? p.specifications : [];
 
-      // 1. Categories Multi-Select Filter
-      if (selectedCategories.length > 0) {
-        const pCats = Array.isArray(p.categories)
-          ? p.categories.map((c) => (c.name || c.slug || c || '').toLowerCase())
-          : [];
-        const pCatStr = (typeof p.category === 'string' ? p.category : '').toLowerCase();
-        const matchesCat = selectedCategories.some((sc) => {
-          const scLower = sc.toLowerCase();
-          return pCats.some((c) => c.includes(scLower)) || pCatStr.includes(scLower);
-        });
-        if (!matchesCat) return false;
-      }
+      // 1. Categories: filtered server-side (including subcategories), so not re-checked here
 
       // 2. Brand Multi-Select Filter
       if (selectedBrands.length > 0) {
-        const brandSpec = specs.find(
-          (s) => s && s.key && s.key.toLowerCase().trim() === 'brand'
-        );
-        const specVal = brandSpec && brandSpec.value ? brandSpec.value.toLowerCase() : '';
-        const prodName = (p.name || '').toLowerCase();
-        const prodTags = (p.tags || []).map((t) => (t.name || t || '').toLowerCase());
-
-        const matchesBrand = selectedBrands.some((b) => {
-          const bLower = b.toLowerCase();
-          return (
-            specVal.includes(bLower) ||
-            prodName.includes(bLower) ||
-            prodTags.some((t) => t.includes(bLower))
-          );
-        });
-        if (!matchesBrand) return false;
+        if (!selectedBrands.some((b) => productMatchesBrand(p, b.toLowerCase()))) return false;
       }
 
       // 3. Processor Multi-Select Filter
@@ -438,7 +678,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
   const [expandedSections, setExpandedSections] = useState({
     categories: true,
-    brand: true,
+    brand: false,
     processor: false,
     ram: false,
     storage: false,
@@ -447,6 +687,35 @@ export default function ProductFilter({ initialCategory = 'All' }) {
 
   const toggleSection = (key) => {
     setExpandedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  // "Show more / Show less" for long filter lists (replaces inner scrollbars)
+  // Compact desktop sidebar: shows filters up to RAM; "More Filters" reveals the rest
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+
+  const FILTER_LIST_LIMIT = 5;
+  const [showAllItems, setShowAllItems] = useState({});
+
+  // Collapsed: first N items, plus any selected items beyond N so active choices stay visible
+  const limitItems = (key, list, isSelected) => {
+    if (showAllItems[key] || list.length <= FILTER_LIST_LIMIT) return list;
+    return list.filter((item, idx) => idx < FILTER_LIST_LIMIT || isSelected(item));
+  };
+
+  const renderShowMoreToggle = (key, list) => {
+    if (list.length <= FILTER_LIST_LIMIT) return null;
+    const isAll = !!showAllItems[key];
+    return (
+      <button
+        type="button"
+        onClick={() => setShowAllItems((prev) => ({ ...prev, [key]: !prev[key] }))}
+        aria-expanded={isAll}
+        className="mt-1 ml-2 inline-flex items-center gap-1 text-[11px] font-semibold text-brand-600 hover:text-brand-700 cursor-pointer select-none"
+      >
+        {isAll ? 'Show less' : `Show all (${list.length})`}
+        <ChevronDown className={`w-3 h-3 transition-transform duration-200 ${isAll ? 'rotate-180' : ''}`} />
+      </button>
+    );
   };
 
   // Lock body scroll when mobile filter drawer is open
@@ -483,7 +752,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
     setDebouncedSearch('');
     setMaxPrice(250000);
     setInStockOnly(false);
-    setSortBy('featured');
+    setSortBy('newest');
     setPage(1);
   };
 
@@ -506,6 +775,10 @@ export default function ProductFilter({ initialCategory = 'All' }) {
     (inStockOnly ? 1 : 0);
 
   const hasActiveFilters = activeFilterCount > 0;
+
+  // Active filters inside the sections hidden behind "More Filters"
+  const hiddenActiveFilterCount =
+    selectedStorages.length + (maxPrice < 250000 ? 1 : 0) + (inStockOnly ? 1 : 0);
 
   const startRecord = totalCount === 0 ? 0 : (page - 1) * limit + 1;
   const endRecord = Math.min(page * limit, totalCount);
@@ -539,7 +812,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
   };
 
   // Reusable Filter Options Content for both Desktop Sidebar and Mobile Drawer
-  const renderFilterOptions = () => (
+  const renderFilterOptions = ({ compact = false } = {}) => (
     <div className="space-y-4">
       {/* Search Filter */}
       <div className="space-y-1.5">
@@ -571,9 +844,8 @@ export default function ProductFilter({ initialCategory = 'All' }) {
               </span>
             )}
             <ChevronDown
-              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
-                expandedSections.categories ? 'rotate-180' : ''
-              }`}
+              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${expandedSections.categories ? 'rotate-180' : ''
+                }`}
             />
           </button>
           {selectedCategories.length > 0 && (
@@ -586,7 +858,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           )}
         </div>
         {expandedSections.categories && (
-          <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
+          <div className="space-y-1">
             {isCategoriesLoading ? (
               <div className="space-y-2 animate-pulse py-1">
                 {Array.from({ length: 4 }).map((_, idx) => (
@@ -594,36 +866,45 @@ export default function ProductFilter({ initialCategory = 'All' }) {
                 ))}
               </div>
             ) : categoryList.length === 0 ? (
-              <p className="text-[11px] text-slate-400 py-1">No categories available</p>
+              <p className="text-[11px] text-slate-400 py-1">No categories with products available</p>
             ) : (
-              categoryList.map((cat) => {
+              limitItems('categories', categoryList, (c) => selectedCategories.includes(c.name)).map((cat) => {
                 const isChecked = selectedCategories.includes(cat.name);
                 return (
                   <label
                     key={cat.id || cat.slug}
-                    className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
+                    className="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
                   >
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      onChange={() => handleToggleCategory(cat.name)}
-                      className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer"
-                    />
-                    <span
-                      className={`transition-colors truncate ${
-                        isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
-                      }`}
-                    >
-                      {cat.name}
-                    </span>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => handleToggleCategory(cat.name)}
+                        className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer shrink-0"
+                      />
+                      <span
+                        className={`transition-colors truncate ${isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
+                          }`}
+                      >
+                        {cat.name}
+                      </span>
+                    </div>
+                    {typeof cat.productCount === 'number' && (
+                      <span className="text-[10px] text-slate-400 font-semibold shrink-0">
+                        ({cat.productCount})
+                      </span>
+                    )}
                   </label>
                 );
               })
             )}
+            {renderShowMoreToggle('categories', categoryList)}
           </div>
         )}
       </div>
 
+      {showBrandFilter && (
+      <>
       {/* ─── 1. Brand Wise Filter (Collapsible Checkboxes) ─────────────────────── */}
       <div className="space-y-2 pt-3 border-t border-slate-200">
         <div className="flex items-center justify-between">
@@ -640,9 +921,8 @@ export default function ProductFilter({ initialCategory = 'All' }) {
               </span>
             )}
             <ChevronDown
-              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
-                expandedSections.brand ? 'rotate-180' : ''
-              }`}
+              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${expandedSections.brand ? 'rotate-180' : ''
+                }`}
             />
           </button>
           {selectedBrands.length > 0 && (
@@ -655,34 +935,60 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           )}
         </div>
         {expandedSections.brand && (
-          <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
-            {availableBrands.map((b) => {
-              const isChecked = selectedBrands.includes(b);
-              return (
-                <label
-                  key={b}
-                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => handleToggleBrand(b)}
-                    className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer"
-                  />
-                  <span
-                    className={`transition-colors ${
-                      isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
-                    }`}
+          <div className="space-y-1 pr-1">
+            {brandsLoading ? (
+              <div className="space-y-2 animate-pulse py-1">
+                {Array.from({ length: 3 }).map((_, idx) => (
+                  <div key={`brand-skel-${idx}`} className="h-6 rounded bg-slate-200/70 w-full" />
+                ))}
+              </div>
+            ) : availableBrands.length === 0 ? (
+              <p className="text-[11px] text-slate-400 py-1">No brands with products available</p>
+            ) : (
+              limitItems('brand', visibleBrands, (x) => selectedBrands.includes(x)).map((b) => {
+                const isChecked = selectedBrands.includes(b);
+                // Counted from the products themselves (all of them, or the selected categories'),
+                // the same way the brand filter matches, so every brand gets an accurate count
+                const brandCount = facetProducts
+                  ? scopedBrandCounts.get(b.toLowerCase())
+                  : brandsList.find((item) => item.name?.toLowerCase() === b.toLowerCase())?.productCount;
+                return (
+                  <label
+                    key={b}
+                    className="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
                   >
-                    {b}
-                  </span>
-                </label>
-              );
-            })}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => handleToggleBrand(b)}
+                        className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer shrink-0"
+                      />
+                      <span
+                        className={`transition-colors truncate ${isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
+                          }`}
+                      >
+                        {b}
+                      </span>
+                    </div>
+                    {typeof brandCount === 'number' && (
+                      <span className="text-[10px] text-slate-400 font-semibold shrink-0">
+                        ({brandCount})
+                      </span>
+                    )}
+                  </label>
+                );
+              })
+            )}
+            {renderShowMoreToggle('brand', visibleBrands)}
           </div>
         )}
       </div>
+      </>
+      )}
 
+      {showProcessorFilter && (
+      <>
       {/* ─── 2. Processor Wise Filter (Collapsible Checkboxes) ─────────────────── */}
       <div className="space-y-2 pt-3 border-t border-slate-200">
         <div className="flex items-center justify-between">
@@ -699,9 +1005,8 @@ export default function ProductFilter({ initialCategory = 'All' }) {
               </span>
             )}
             <ChevronDown
-              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
-                expandedSections.processor ? 'rotate-180' : ''
-              }`}
+              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${expandedSections.processor ? 'rotate-180' : ''
+                }`}
             />
           </button>
           {selectedProcessors.length > 0 && (
@@ -714,34 +1019,42 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           )}
         </div>
         {expandedSections.processor && (
-          <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
-            {availableProcessors.map((proc) => {
-              const isChecked = selectedProcessors.includes(proc);
-              return (
-                <label
-                  key={proc}
-                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => handleToggleProcessor(proc)}
-                    className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer"
-                  />
-                  <span
-                    className={`transition-colors ${
-                      isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
-                    }`}
+          <div className="space-y-1 pr-1">
+            {availableProcessors.length === 0 ? (
+              <p className="text-[11px] text-slate-400 py-1">No processor options available</p>
+            ) : (
+              limitItems('processor', availableProcessors, (x) => selectedProcessors.includes(x)).map((proc) => {
+                const isChecked = selectedProcessors.includes(proc);
+                return (
+                  <label
+                    key={proc}
+                    className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
                   >
-                    {proc}
-                  </span>
-                </label>
-              );
-            })}
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => handleToggleProcessor(proc)}
+                      className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer"
+                    />
+                    <span
+                      className={`transition-colors ${isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
+                        }`}
+                    >
+                      {proc}
+                    </span>
+                  </label>
+                );
+              })
+            )}
+            {renderShowMoreToggle('processor', availableProcessors)}
           </div>
         )}
       </div>
+      </>
+      )}
 
+      {showRamFilter && (
+      <>
       {/* ─── 3. RAM Wise Filter (Collapsible Checkboxes) ───────────────────────── */}
       <div className="space-y-2 pt-3 border-t border-slate-200">
         <div className="flex items-center justify-between">
@@ -758,9 +1071,8 @@ export default function ProductFilter({ initialCategory = 'All' }) {
               </span>
             )}
             <ChevronDown
-              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
-                expandedSections.ram ? 'rotate-180' : ''
-              }`}
+              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${expandedSections.ram ? 'rotate-180' : ''
+                }`}
             />
           </button>
           {selectedRams.length > 0 && (
@@ -773,34 +1085,45 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           )}
         </div>
         {expandedSections.ram && (
-          <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
-            {availableRams.map((r) => {
-              const isChecked = selectedRams.includes(r);
-              return (
-                <label
-                  key={r}
-                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => handleToggleRam(r)}
-                    className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer"
-                  />
-                  <span
-                    className={`transition-colors ${
-                      isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
-                    }`}
+          <div className="space-y-1 pr-1">
+            {availableRams.length === 0 ? (
+              <p className="text-[11px] text-slate-400 py-1">No RAM options available</p>
+            ) : (
+              limitItems('ram', availableRams, (x) => selectedRams.includes(x)).map((r) => {
+                const isChecked = selectedRams.includes(r);
+                return (
+                  <label
+                    key={r}
+                    className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
                   >
-                    {r}
-                  </span>
-                </label>
-              );
-            })}
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => handleToggleRam(r)}
+                      className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer"
+                    />
+                    <span
+                      className={`transition-colors ${isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
+                        }`}
+                    >
+                      {r}
+                    </span>
+                  </label>
+                );
+              })
+            )}
+            {renderShowMoreToggle('ram', availableRams)}
           </div>
         )}
       </div>
+      </>
+      )}
 
+      {/* ─── Sections below RAM: hidden in the compact desktop sidebar until "More Filters" ─── */}
+      {(!compact || showMoreFilters) && (
+      <>
+      {showStorageFilter && (
+      <>
       {/* ─── 4. Storage Wise Filter (Collapsible Checkboxes) ───────────────────── */}
       <div className="space-y-2 pt-3 border-t border-slate-200">
         <div className="flex items-center justify-between">
@@ -817,9 +1140,8 @@ export default function ProductFilter({ initialCategory = 'All' }) {
               </span>
             )}
             <ChevronDown
-              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
-                expandedSections.storage ? 'rotate-180' : ''
-              }`}
+              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${expandedSections.storage ? 'rotate-180' : ''
+                }`}
             />
           </button>
           {selectedStorages.length > 0 && (
@@ -832,39 +1154,45 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           )}
         </div>
         {expandedSections.storage && (
-          <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
-            {availableStorages.map((st) => {
-              const isChecked = selectedStorages.includes(st);
-              return (
-                <label
-                  key={st}
-                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => handleToggleStorage(st)}
-                    className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer"
-                  />
-                  <span
-                    className={`transition-colors ${
-                      isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
-                    }`}
+          <div className="space-y-1 pr-1">
+            {availableStorages.length === 0 ? (
+              <p className="text-[11px] text-slate-400 py-1">No storage options available</p>
+            ) : (
+              limitItems('storage', availableStorages, (x) => selectedStorages.includes(x)).map((st) => {
+                const isChecked = selectedStorages.includes(st);
+                return (
+                  <label
+                    key={st}
+                    className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-slate-100/80 transition-colors select-none group"
                   >
-                    {st}
-                  </span>
-                </label>
-              );
-            })}
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => handleToggleStorage(st)}
+                      className="w-4 h-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 accent-brand-600 cursor-pointer"
+                    />
+                    <span
+                      className={`transition-colors ${isChecked ? 'text-brand-700 font-bold' : 'text-slate-700 group-hover:text-slate-900'
+                        }`}
+                    >
+                      {st}
+                    </span>
+                  </label>
+                );
+              })
+            )}
+            {renderShowMoreToggle('storage', availableStorages)}
           </div>
         )}
       </div>
+      </>
+      )}
 
       {/* Price Slider */}
       <div className="space-y-2.5 pt-3 border-t border-slate-200">
         <div className="flex items-center justify-between text-xs font-bold text-slate-700">
           <span>Max Price</span>
-          <span className="text-brand-600 font-display">₹{maxPrice.toLocaleString()}</span>
+          <span className="text-brand-600 font-display">₹{maxPrice.toLocaleString('en-IN')}</span>
         </div>
         <input
           type="range"
@@ -899,13 +1227,34 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           <span>In Stock Items Only</span>
         </label>
       </div>
+      </>
+      )}
+
+      {/* More / Fewer Filters toggle (compact desktop sidebar only) */}
+      {compact && (
+        <button
+          type="button"
+          onClick={() => setShowMoreFilters((v) => !v)}
+          aria-expanded={showMoreFilters}
+          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-brand-50 hover:border-brand-200 text-xs font-bold text-slate-700 hover:text-brand-700 transition-colors cursor-pointer select-none"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          {showMoreFilters ? 'Fewer Filters' : 'More Filters'}
+          {!showMoreFilters && hiddenActiveFilterCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-brand-600 text-white text-[10px] font-bold">
+              {hiddenActiveFilterCount}
+            </span>
+          )}
+          <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${showMoreFilters ? 'rotate-180' : ''}`} />
+        </button>
+      )}
     </div>
   );
 
   return (
     <div className="flex flex-col lg:flex-row gap-8 items-start min-w-0">
       {/* ─── Desktop Left Sidebar Filter Column (Hidden on Mobile) ────────────────── */}
-      <aside className="hidden lg:block w-72 glass-panel p-5 sm:p-6 rounded-3xl border border-slate-200/80 bg-white/95 shadow-sm space-y-4 shrink-0 sticky top-24">
+      <aside className="hidden lg:block w-64 xl:w-72 glass-panel p-5 rounded-2xl border border-slate-200/80 bg-white shadow-sm space-y-4 shrink-0 self-start sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-200">
           <h3 className="font-display font-bold text-base text-slate-900 flex items-center gap-2">
@@ -927,7 +1276,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
         </div>
 
         {/* Filter Content */}
-        {renderFilterOptions()}
+        {renderFilterOptions({ compact: true })}
       </aside>
 
       {/* ─── Mobile Slide-Up Filter Drawer (Bottom Sheet) ────────────────────────── */}
@@ -1021,13 +1370,84 @@ export default function ProductFilter({ initialCategory = 'All' }) {
           )}
         </div>
 
-        {/* Active Filter Chips Bar */}
+        {/* Results Toolbar: count, sort, per-page, view mode + active filter chips */}
+        <div className={`rounded-2xl border border-slate-200/80 bg-white shadow-2xs ${hasActiveFilters ? "" : "hidden sm:block"}`}>
+          <div className="hidden sm:flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <p className="text-sm text-slate-500">
+              {isLoading ? (
+                <span className="inline-block h-4 w-40 rounded bg-slate-200 animate-pulse align-middle" />
+              ) : (
+                <>
+                  <span className="font-bold text-slate-900">{totalCount}</span> {totalCount === 1 ? 'Product' : 'Products'}
+                  {totalCount > 0 && totalPages > 1 && (
+                    <span className="text-slate-400"> · Showing {startRecord}–{endRecord}</span>
+                  )}
+                </>
+              )}
+            </p>
+
+            <div className="flex items-center gap-2">
+              {/* Sort Options */}
+              <label className="relative flex items-center">
+                <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+                <select
+                  value={sortBy}
+                  onChange={(e) => {
+                    setSortBy(e.target.value);
+                    setPage(1);
+                  }}
+                  aria-label="Sort products"
+                  className="pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer hover:border-slate-300 focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/15"
+                >
+                  <option value="newest">Newest First</option>
+                  <option value="price-low">Price: Low to High</option>
+                  <option value="price-high">Price: High to Low</option>
+                </select>
+              </label>
+
+              {/* Items Per Page Selector */}
+              <select
+                value={limit}
+                onChange={(e) => {
+                  setLimit(Number(e.target.value));
+                  setPage(1);
+                }}
+                aria-label="Products per page"
+                className="hidden sm:block px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer hover:border-slate-300 focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/15"
+              >
+                {[12, 24, 48, 96].map((n) => (
+                  <option key={n} value={n}>{n} per page</option>
+                ))}
+              </select>
+
+              {/* View Mode Switcher */}
+              <div className="hidden sm:flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+                <button
+                  onClick={() => setViewMode('grid')}
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${viewMode === 'grid' ? 'bg-white text-brand-600 shadow-xs' : 'text-slate-500 hover:text-slate-900'}`}
+                  title="Grid View"
+                  aria-pressed={viewMode === 'grid'}
+                >
+                  <Grid className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setViewMode('list')}
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${viewMode === 'list' ? 'bg-white text-brand-600 shadow-xs' : 'text-slate-500 hover:text-slate-900'}`}
+                  title="List View"
+                  aria-pressed={viewMode === 'list'}
+                >
+                  <List className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+
         {hasActiveFilters && (
-          <div className="glass-panel p-3 px-4 rounded-2xl flex flex-wrap items-center gap-2 border border-slate-200/80 bg-white/90 shadow-2xs">
-            <span className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">Active:</span>
+          <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 sm:border-t border-slate-100">
+            <span className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">Filtered by</span>
             {selectedCategories.map((cat) => (
               <span key={`chip-cat-${cat}`} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-brand-50 text-brand-700 border border-brand-200">
-                Category: {cat}
+                {cat}
                 <button onClick={() => handleToggleCategory(cat)} className="hover:text-brand-900 cursor-pointer">
                   <X className="w-3 h-3" />
                 </button>
@@ -1035,7 +1455,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
             ))}
             {selectedBrands.map((b) => (
               <span key={`chip-brand-${b}`} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-brand-50 text-brand-700 border border-brand-200">
-                Brand: {b}
+                {b}
                 <button onClick={() => handleToggleBrand(b)} className="hover:text-brand-900 cursor-pointer">
                   <X className="w-3 h-3" />
                 </button>
@@ -1083,7 +1503,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
                     if (typeof window !== 'undefined') {
                       const url = new URL(window.location.href);
                       url.searchParams.delete('tag');
-                      window.history.replaceState({}, '', url.toString());
+                      window.history.replaceState(window.history.state, '', url.toString());
                     }
                   }}
                   className="hover:text-brand-900 cursor-pointer"
@@ -1093,90 +1513,36 @@ export default function ProductFilter({ initialCategory = 'All' }) {
                 </button>
               </span>
             )}
+            {maxPrice < 250000 && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-brand-50 text-brand-700 border border-brand-200">
+                Up to ₹{maxPrice.toLocaleString('en-IN')}
+                <button onClick={() => { setMaxPrice(250000); setPage(1); }} className="hover:text-brand-900 cursor-pointer" aria-label="Remove price filter">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {inStockOnly && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-brand-50 text-brand-700 border border-brand-200">
+                In stock
+                <button onClick={() => { setInStockOnly(false); setPage(1); }} className="hover:text-brand-900 cursor-pointer" aria-label="Remove in-stock filter">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
             <button
               onClick={handleResetFilters}
-              className="text-[11px] text-slate-500 hover:text-brand-600 font-bold underline ml-auto cursor-pointer"
+              className="text-xs text-slate-500 hover:text-brand-600 font-semibold ml-auto cursor-pointer"
             >
-              Clear All
+              Clear all
             </button>
           </div>
         )}
-
-        {/* Sorting & Results Count Header */}
-        <div className="glass-panel p-3.5 sm:p-4 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4 border border-slate-200/80 bg-white/90 shadow-sm">
-          <div className="text-xs text-slate-500">
-            Showing <span className="font-bold text-slate-900">{startRecord}–{endRecord}</span> of{' '}
-            <span className="font-bold text-slate-900">{totalCount}</span> products
-            {selectedCategories.length > 0 && (
-              <span> in <strong className="text-brand-600">{selectedCategories.join(', ')}</strong></span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto justify-between sm:justify-end">
-            {/* Items Per Page Selector */}
-            <div className="flex items-center gap-1.5 text-xs text-slate-500">
-              <span className="hidden sm:inline">Per page:</span>
-              <select
-                value={limit}
-                onChange={(e) => {
-                  setLimit(Number(e.target.value));
-                  setPage(1);
-                }}
-                className="glass-input py-1 px-2 text-xs bg-slate-100/80 text-slate-800 border-slate-300 cursor-pointer font-medium rounded-lg"
-              >
-                <option value={9}>9</option>
-                <option value={12}>12</option>
-                <option value={24}>24</option>
-                <option value={48}>48</option>
-              </select>
-            </div>
-
-            {/* Sort Options */}
-            <div className="flex items-center gap-1.5">
-              <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-              <select
-                value={sortBy}
-                onChange={(e) => {
-                  setSortBy(e.target.value);
-                  setPage(1);
-                }}
-                className="glass-input py-1.5 px-2.5 text-xs bg-slate-100/80 text-slate-800 border-slate-300 cursor-pointer font-medium max-w-[150px] sm:max-w-none"
-              >
-                <option value="featured" className="bg-white text-slate-900">Sort: Featured</option>
-                <option value="price-low" className="bg-white text-slate-900">Price: Low to High</option>
-                <option value="price-high" className="bg-white text-slate-900">Price: High to Low</option>
-                <option value="newest" className="bg-white text-slate-900">Newest</option>
-              </select>
-            </div>
-
-            {/* View Mode Switcher */}
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
-              <button
-                onClick={() => setViewMode('grid')}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                  viewMode === 'grid' ? 'bg-brand-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
-                }`}
-                title="Grid View"
-              >
-                <Grid className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => setViewMode('list')}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                  viewMode === 'list' ? 'bg-brand-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-900'
-                }`}
-                title="List View"
-              >
-                <List className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
         </div>
 
         {/* Product Items Display: Skeletons vs Data */}
         {isLoading ? (
           viewMode === 'grid' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
               {Array.from({ length: limit }).map((_, index) => (
                 <ProductCardSkeleton key={`skeleton-${index}`} />
               ))}
@@ -1220,7 +1586,7 @@ export default function ProductFilter({ initialCategory = 'All' }) {
             </button>
           </div>
         ) : viewMode === 'grid' ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
             {filteredProducts.map((product) => (
               <ProductCard key={product.id || product.slug} product={product} />
             ))}
@@ -1322,76 +1688,39 @@ export default function ProductFilter({ initialCategory = 'All' }) {
 
         {/* Pagination Controls */}
         {!isLoading && totalPages > 1 && (
-          <div className="glass-panel p-4 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-4 border border-slate-200/80 bg-white/90 shadow-sm mt-8">
-            <div className="text-xs text-slate-500 font-medium">
-              Page <span className="font-bold text-slate-900">{page}</span> of{' '}
-              <span className="font-bold text-slate-900">{totalPages}</span>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5">
-              <button
-                onClick={() => handlePageChange(1)}
-                disabled={page === 1}
-                className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-all"
-                title="First Page"
-              >
-                <ChevronsLeft className="w-4 h-4" />
-              </button>
-
-              <button
-                onClick={() => handlePageChange(page - 1)}
-                disabled={page === 1}
-                className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-all"
-                title="Previous Page"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-
-              <div className="flex items-center gap-1 px-1">
-                {getPaginationNumbers().map((num, idx) => {
-                  if (num === '...') {
-                    return (
-                      <span key={`dots-${idx}`} className="px-2 text-xs text-slate-400 select-none">
-                        ...
-                      </span>
-                    );
-                  }
-                  const isCur = num === page;
-                  return (
-                    <button
-                      key={`page-${num}`}
-                      onClick={() => handlePageChange(num)}
-                      className={`min-w-[32px] h-8 px-2 rounded-xl text-xs font-bold transition-all ${
-                        isCur
-                          ? 'bg-brand-600 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                      }`}
-                    >
-                      {num}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                onClick={() => handlePageChange(page + 1)}
-                disabled={page === totalPages}
-                className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-all"
-                title="Next Page"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-
-              <button
-                onClick={() => handlePageChange(totalPages)}
-                disabled={page === totalPages}
-                className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent transition-all"
-                title="Last Page"
-              >
-                <ChevronsRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
+          <nav className="flex items-center justify-center gap-1 pt-6" aria-label="Pagination">
+            <button
+              onClick={() => handlePageChange(page - 1)}
+              disabled={page <= 1}
+              className="inline-flex items-center gap-1 h-9 px-3 rounded-xl text-xs font-semibold text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-2xs disabled:opacity-40 disabled:pointer-events-none transition-all cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" /> Prev
+            </button>
+            {getPaginationNumbers().map((n, idx) =>
+              n === '...' ? (
+                <span key={`dots-${idx}`} className="w-9 text-center text-xs text-slate-400 select-none">…</span>
+              ) : (
+                <button
+                  key={n}
+                  onClick={() => handlePageChange(n)}
+                  aria-current={n === page ? 'page' : undefined}
+                  className={`w-9 h-9 rounded-xl text-xs font-bold transition-all cursor-pointer ${n === page
+                    ? 'bg-brand-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-2xs'
+                    }`}
+                >
+                  {n}
+                </button>
+              )
+            )}
+            <button
+              onClick={() => handlePageChange(page + 1)}
+              disabled={page >= totalPages}
+              className="inline-flex items-center gap-1 h-9 px-3 rounded-xl text-xs font-semibold text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-2xs disabled:opacity-40 disabled:pointer-events-none transition-all cursor-pointer"
+            >
+              Next <ChevronRight className="w-4 h-4" />
+            </button>
+          </nav>
         )}
       </div>
     </div>

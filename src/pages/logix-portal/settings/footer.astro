@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import AdminSettingsView from '../../../components/react/AdminSettingsView.jsx';
+---
+
+<AdminLayout
+  title="Footer Settings | TradeLogix Studio"
+  headerTitle="Footer Settings"
+  headerSubtitle="Brand, links, support contacts and copyright shown at the bottom of every shop page"
+>
+  <AdminSettingsView client:load initialSection="footer" />
+</AdminLayout>

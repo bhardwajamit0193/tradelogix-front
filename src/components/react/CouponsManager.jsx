@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { confirmDialog } from '../../utils/dialogs.js';
+import { deleteEach } from '../../utils/apiDelete.js';
 import {
   fetchCouponsApi,
   deleteCouponApi,
@@ -101,11 +102,10 @@ export default function CouponsManager() {
       });
       if (!ok) return;
 
-      for (const id of selectedIds) {
-        await deleteCouponApi(id);
-      }
-      setSelectedIds([]);
-      toast.success(`${selectedIds.length} coupons deleted.`);
+      const { deleted, failed, firstError } = await deleteEach(selectedIds, deleteCouponApi);
+      setSelectedIds(failed);
+      if (deleted.length) toast.success(`${deleted.length} coupons deleted.`);
+      if (failed.length) toast.error(`Could not delete ${failed.length}: ${firstError}`);
       loadCoupons();
     }
   };
@@ -120,7 +120,13 @@ export default function CouponsManager() {
     });
     if (!ok) return;
 
-    await deleteCouponApi(id);
+    try {
+      await deleteCouponApi(id);
+    } catch (err) {
+      toast.error(err.message);
+      loadCoupons();
+      return;
+    }
     toast.success(`Coupon "${code}" deleted.`);
     loadCoupons();
   };
@@ -180,7 +186,7 @@ export default function CouponsManager() {
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Coupons</h1>
             <a
-              href="/admin/coupons/add"
+              href="/logix-portal/coupons/add"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-600 bg-blue-50 border border-blue-200 hover:bg-blue-100 hover:border-blue-300 rounded-md transition-all shadow-2xs"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -384,7 +390,7 @@ export default function CouponsManager() {
                         Create your first promotional discount coupon or adjust your search filters.
                       </p>
                       <a
-                        href="/admin/coupons/add"
+                        href="/logix-portal/coupons/add"
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-all shadow-sm"
                       >
                         <Plus className="w-4 h-4" /> Create Coupon
@@ -418,7 +424,7 @@ export default function CouponsManager() {
                       <td className="px-4 py-3.5 font-semibold text-blue-600 hover:text-blue-800">
                         <div className="flex items-center gap-2">
                           <a
-                            href={`/admin/coupons/${c.id}`}
+                            href={`/logix-portal/coupons/${c.id}`}
                             className="font-bold underline-offset-2 hover:underline tracking-tight"
                           >
                             {c.code}
@@ -500,7 +506,7 @@ export default function CouponsManager() {
                       <td className="px-4 py-3.5 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           <a
-                            href={`/admin/coupons/${c.id}`}
+                            href={`/logix-portal/coupons/${c.id}`}
                             className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
                             title="Edit coupon"
                           >

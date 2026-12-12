@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import {
   fetchAdminPageByIdApi,
@@ -11,234 +12,652 @@ import {
   parseAboutSections,
   DEFAULT_CONTACT_SECTIONS,
   parseContactSections,
+  POLICY_PAGE_SLUGS,
+  parsePolicyContent,
+  serializePolicyContent,
 } from '../../services/pagesService.js';
 import { PRODUCTS } from '../../services/productService.js';
 import MediaLibraryModal from './MediaLibraryModal.jsx';
 import { Editor } from '@tinymce/tinymce-react';
+import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
+import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import PhoneInputField from './PhoneInputField.jsx';
+import { getPlatformName } from '../../utils/brand.js';
 
 const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
 
-// ─── Sub-Component: Category Checklist Selector ──────────────────────────────
-function CategoryChecklist({ categories = [], selected = [], onChange }) {
-  const [search, setSearch] = useState('');
+// ─── Home section limits ──────────────────────────────────────────────────────
+const MAX_SECTION_PRODUCTS = 8;
 
-  const filtered = useMemo(() => {
-    if (!search.trim()) return categories;
-    const q = search.toLowerCase();
-    return categories.filter(
-      (c) => (c.name || '').toLowerCase().includes(q) || (c.slug || '').toLowerCase().includes(q)
-    );
-  }, [categories, search]);
+// ─── Sub-Component: Drag-and-Drop Ordered List of Selected Items ─────────────
+function SortableSelectedRow({ item, index, onRemove }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
+    useSortable({ id: item.id });
 
-  const toggleCategory = (catId) => {
-    if (selected.includes(catId)) {
-      onChange(selected.filter((id) => id !== catId));
-    } else {
-      onChange([...selected, catId]);
-    }
-  };
+  return (
+    <li
+      ref={setNodeRef}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+      className={`flex items-center gap-2.5 p-2 rounded-xl border bg-white text-xs select-none ${
+        isDragging ? 'relative z-10 border-brand-400 shadow-lg ring-2 ring-brand-500/20' : 'border-slate-200'
+      }`}
+    >
+      <button
+        type="button"
+        ref={setActivatorNodeRef}
+        {...attributes}
+        {...listeners}
+        className="p-1 -ml-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-grab active:cursor-grabbing touch-none focus:outline-none focus:ring-2 focus:ring-brand-500/40"
+        aria-label={`Drag to reorder ${item.label}`}
+      >
+        <span className="material-symbols-outlined text-[18px] leading-none">drag_indicator</span>
+      </button>
 
-  const handleSelectAll = () => {
-    onChange(categories.map((c) => c.name || c.id));
-  };
+      <span className="w-5 h-5 rounded-md bg-brand-50 text-brand-700 text-[10px] font-black flex items-center justify-center shrink-0">
+        {index + 1}
+      </span>
 
-  const handleClearAll = () => {
-    onChange([]);
+      {item.image !== undefined &&
+        (item.image ? (
+          <img src={item.image} alt="" className="w-8 h-8 rounded-lg object-cover bg-slate-100 shrink-0 border border-slate-200" />
+        ) : (
+          <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+            <span className="material-symbols-outlined text-[16px]">inventory_2</span>
+          </div>
+        ))}
+
+      <div className="min-w-0 flex-1">
+        <div className={`font-bold truncate leading-tight ${item.missing ? 'text-rose-600' : 'text-slate-900'}`}>{item.label}</div>
+        {item.sub && <div className="text-[10px] text-slate-500 truncate mt-0.5">{item.sub}</div>}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => onRemove(item.id)}
+        className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+        aria-label={`Remove ${item.label}`}
+      >
+        <span className="material-symbols-outlined text-[16px] leading-none">close</span>
+      </button>
+    </li>
+  );
+}
+
+function SortableSelectedList({ items, onReorder, onRemove, title, emptyText }) {
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
+
+  const handleDragEnd = ({ active, over }) => {
+    if (!over || active.id === over.id) return;
+    const oldIndex = items.findIndex((i) => i.id === active.id);
+    const newIndex = items.findIndex((i) => i.id === over.id);
+    if (oldIndex < 0 || newIndex < 0) return;
+    onReorder(arrayMove(items.map((i) => i.id), oldIndex, newIndex));
   };
 
   return (
-    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-3">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-slate-800">Select Specific Categories</span>
-          <span className="px-2 py-0.5 rounded-full bg-brand-100 text-brand-700 text-[10px] font-bold">
-            {selected.length} of {categories.length} Selected
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleSelectAll}
-            className="text-[11px] font-bold text-brand-600 hover:text-brand-800 hover:underline"
-          >
-            Select All
-          </button>
-          <span className="text-slate-300">•</span>
-          <button
-            type="button"
-            onClick={handleClearAll}
-            className="text-[11px] font-bold text-slate-500 hover:text-slate-700 hover:underline"
-          >
-            Clear
-          </button>
-        </div>
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600">
+        <span className="material-symbols-outlined text-[15px] text-slate-400">swap_vert</span>
+        {title}
+        {items.length > 1 && <span className="font-medium text-slate-400">— drag to reorder</span>}
       </div>
-
-      {categories.length > 6 && (
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Filter categories..."
-          className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-brand-500"
-        />
+      {items.length === 0 ? (
+        <div className="p-3 rounded-xl border border-dashed border-slate-300 bg-white/60 text-[11px] text-slate-400 text-center">
+          {emptyText}
+        </div>
+      ) : (
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+          <SortableContext items={items.map((i) => i.id)} strategy={verticalListSortingStrategy}>
+            <ol className="space-y-1.5">
+              {items.map((item, index) => (
+                <SortableSelectedRow key={item.id} item={item} index={index} onRemove={onRemove} />
+              ))}
+            </ol>
+          </SortableContext>
+        </DndContext>
       )}
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
-        {filtered.map((cat) => {
-          const catKey = cat.name || cat.id;
-          const isChecked = selected.includes(catKey) || selected.includes(cat.id) || selected.includes(cat.name);
-          return (
-            <label
-              key={cat.id || cat.name}
-              className={`flex items-center gap-2.5 p-2 rounded-xl border cursor-pointer transition-all text-xs select-none ${
-                isChecked
-                  ? 'bg-brand-50/80 border-brand-300 text-brand-900 font-bold'
-                  : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-              }`}
-            >
-              <input
-                type="checkbox"
-                checked={isChecked}
-                onChange={() => toggleCategory(catKey)}
-                className="w-4 h-4 rounded text-brand-600 border-slate-300 focus:ring-brand-500 cursor-pointer"
-              />
-              <span className="truncate">{cat.name}</span>
-            </label>
-          );
-        })}
-      </div>
     </div>
   );
 }
 
-// ─── Sub-Component: Product Picker Checklist ─────────────────────────────────
-function ProductPicker({ products = [], selected = [], onChange, limit = 4, onLimitChange }) {
+// ─── Sub-Component: Shared Picker Modal Shell (portal, Escape, scroll lock, Save/Cancel) ──
+function PickerModalShell({ titleId, title, subtitle, counter, toolbar, notice, children, onClear, canClear, onCancel, onSave, canSave, saveLabel }) {
+  // Lock page scroll and close on Escape
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e) => e.key === 'Escape' && onCancel();
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onCancel]);
+
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm" onClick={onCancel} />
+
+      <div className="relative w-full max-w-3xl max-h-[85vh] bg-white rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-100">
+          <div>
+            <h3 id={titleId} className="text-sm font-bold text-slate-900">{title}</h3>
+            <p className="text-[11px] text-slate-500">{subtitle}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            {counter}
+            <button type="button" onClick={onCancel} className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100" aria-label="Close">
+              <span className="material-symbols-outlined text-[20px] leading-none">close</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Search / filters */}
+        <div className="flex flex-col sm:flex-row gap-2 px-5 py-3 border-b border-slate-100 bg-slate-50/60">{toolbar}</div>
+
+        {notice}
+
+        {/* List */}
+        <div className="flex-1 overflow-y-auto px-5 py-3">{children}</div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-slate-100 bg-white">
+          <button
+            type="button"
+            onClick={onClear}
+            disabled={!canClear}
+            className="text-[11px] font-bold text-rose-600 hover:text-rose-800 disabled:text-slate-300 disabled:cursor-not-allowed"
+          >
+            Clear selection
+          </button>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={onCancel} className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100">
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={onSave}
+              disabled={!canSave}
+              className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {saveLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+// Live search input used by both picker modals
+function PickerSearchInput({ value, onChange, placeholder }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    ref.current?.focus();
+  }, []);
+  return (
+    <div className="relative flex-1">
+      <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-[18px]">search</span>
+      <input
+        ref={ref}
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/15"
+      />
+      {value && (
+        <button type="button" onClick={() => onChange('')} className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700" aria-label="Clear search">
+          <span className="material-symbols-outlined text-[16px] leading-none">close</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+const PickerEmptyState = ({ text }) => (
+  <div className="py-12 text-center text-xs text-slate-400">
+    <span className="material-symbols-outlined text-[32px] block mb-1">search_off</span>
+    {text}
+  </div>
+);
+
+// Checkbox-style badge: shows the item's position in the order once picked
+const PickerOrderBadge = ({ order }) => (
+  <span
+    className={`w-5 h-5 rounded-md border flex items-center justify-center text-[10px] font-black shrink-0 ${
+      order ? 'bg-brand-600 border-brand-600 text-white' : 'bg-white border-slate-300'
+    }`}
+  >
+    {order}
+  </span>
+);
+
+const isSameOrder = (a, b) => a.length === b.length && a.every((k, i) => k === b[i]);
+
+// ─── Category helpers (selections may be stored as name, id or slug) ─────────
+const categoryMatchesKey = (cat, key) => key === cat.id || key === cat.name || (cat.slug && key === cat.slug);
+const findCategoryByKey = (categories, key) => categories.find((c) => categoryMatchesKey(c, key));
+
+// ─── Sub-Component: Category Picker Modal (live search, ordered selection) ───
+function CategoryPickerModal({ categories, initialSelected, onSave, onClose }) {
+  const [draft, setDraft] = useState(initialSelected);
   const [search, setSearch] = useState('');
 
-  const filtered = useMemo(() => {
-    if (!search.trim()) return products;
-    const q = search.toLowerCase();
-    return products.filter(
-      (p) =>
-        (p.name || '').toLowerCase().includes(q) ||
-        (p.category || '').toLowerCase().includes(q) ||
-        (p.sku || '').toLowerCase().includes(q)
-    );
-  }, [products, search]);
+  const visibleCategories = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return categories;
+    return categories.filter((c) => (c.name || '').toLowerCase().includes(q) || (c.slug || '').toLowerCase().includes(q));
+  }, [categories, search]);
 
-  const toggleProduct = (prodId) => {
-    if (selected.includes(prodId)) {
-      onChange(selected.filter((id) => id !== prodId));
+  const orderOf = (cat) => draft.findIndex((k) => categoryMatchesKey(cat, k)) + 1;
+
+  const toggle = (cat) => {
+    if (orderOf(cat)) {
+      setDraft((prev) => prev.filter((k) => !categoryMatchesKey(cat, k)));
     } else {
-      onChange([...selected, prodId]);
+      setDraft((prev) => [...prev, cat.name || cat.id]); // new picks go to the end of the order
     }
   };
 
-  const handleClear = () => {
-    onChange([]);
+  // Select every visible category not yet picked, keeping the existing order
+  const selectAllVisible = () => {
+    const toAdd = visibleCategories.filter((c) => !orderOf(c)).map((c) => c.name || c.id);
+    setDraft((prev) => [...prev, ...toAdd]);
   };
 
   return (
+    <PickerModalShell
+      titleId="category-picker-title"
+      title="Select Categories"
+      subtitle="Choose the categories to show in the bar. New picks are added to the end of the order."
+      counter={
+        <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-brand-100 text-brand-700">
+          {draft.length} / {categories.length} selected
+        </span>
+      }
+      toolbar={
+        <>
+          <PickerSearchInput value={search} onChange={setSearch} placeholder="Search categories..." />
+          <button
+            type="button"
+            onClick={selectAllVisible}
+            disabled={visibleCategories.every((c) => orderOf(c))}
+            className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-brand-600 hover:bg-brand-50 disabled:text-slate-300 disabled:hover:bg-white disabled:cursor-not-allowed whitespace-nowrap"
+          >
+            {search.trim() ? 'Select all matching' : 'Select all'}
+          </button>
+        </>
+      }
+      onClear={() => setDraft([])}
+      canClear={draft.length > 0}
+      onCancel={onClose}
+      onSave={() => onSave(draft)}
+      canSave={!isSameOrder(draft, initialSelected)}
+      saveLabel={`Save selection (${draft.length})`}
+    >
+      {visibleCategories.length === 0 ? (
+        <PickerEmptyState text={search ? `No categories match "${search}".` : 'No categories available.'} />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          {visibleCategories.map((cat) => {
+            const order = orderOf(cat);
+            return (
+              <button
+                type="button"
+                key={cat.id || cat.name}
+                onClick={() => toggle(cat)}
+                aria-pressed={!!order}
+                className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-all ${
+                  order ? 'bg-brand-50/90 border-brand-400 shadow-2xs' : 'bg-white border-slate-200 hover:border-brand-300 hover:bg-slate-50'
+                }`}
+              >
+                <PickerOrderBadge order={order || null} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-slate-900 truncate leading-tight">{cat.name}</div>
+                  {typeof cat.productCount === 'number' && (
+                    <div className="text-[10px] text-slate-500 mt-0.5">
+                      {cat.productCount} {cat.productCount === 1 ? 'product' : 'products'}
+                    </div>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </PickerModalShell>
+  );
+}
+
+// ─── Sub-Component: Category Picker (ordering box + modal) ───────────────────
+function CategoryPicker({ categories = [], selected = [], onChange }) {
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const closeModal = useCallback(() => setIsModalOpen(false), []);
+
+  const orderedItems = selected.map((key) => {
+    const cat = findCategoryByKey(categories, key);
+    return cat
+      ? {
+          id: key,
+          label: cat.name,
+          sub: typeof cat.productCount === 'number' ? `${cat.productCount} ${cat.productCount === 1 ? 'product' : 'products'}` : '',
+        }
+      : { id: key, label: `${key} (not found)`, missing: true };
+  });
+
+  return (
     <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-3">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-slate-800">Curate Specific Products</span>
+          <span className="text-xs font-bold text-slate-800">Selected Categories</span>
           <span className="px-2 py-0.5 rounded-full bg-brand-100 text-brand-700 text-[10px] font-bold">
-            {selected.length} Selected
+            {selected.length} of {categories.length}
           </span>
         </div>
 
         <div className="flex items-center gap-3">
-          {onLimitChange && (
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-slate-500">Max to Display:</span>
-              <select
-                value={limit}
-                onChange={(e) => onLimitChange(parseInt(e.target.value, 10))}
-                className="px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700 focus:outline-none focus:ring-1 focus:ring-brand-500"
-              >
-                <option value={4}>4 items</option>
-                <option value={8}>8 items</option>
-                <option value={12}>12 items</option>
-                <option value={16}>16 items</option>
-              </select>
-            </div>
-          )}
-
           {selected.length > 0 && (
-            <button
-              type="button"
-              onClick={handleClear}
-              className="text-[11px] font-bold text-rose-600 hover:text-rose-800 hover:underline"
-            >
-              Clear Selected
+            <button type="button" onClick={() => onChange([])} className="text-[11px] font-bold text-rose-600 hover:text-rose-800 hover:underline">
+              Clear all
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-sm transition-colors"
+          >
+            <span className="material-symbols-outlined text-[16px] leading-none">add_circle</span>
+            Select Categories
+          </button>
         </div>
       </div>
 
-      {/* Search Filter Input */}
-      <div className="relative">
-        <span className="material-symbols-outlined absolute left-3 top-2 text-slate-400 text-[16px]">
-          search
-        </span>
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search products by title, SKU, or category..."
-          className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-brand-500"
+      {/* Ordering box */}
+      <div className="p-3 rounded-xl bg-white/70 border border-slate-200">
+        {selected.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(true)}
+            className="w-full py-6 rounded-lg border-2 border-dashed border-slate-300 text-[11px] font-semibold text-slate-400 hover:border-brand-300 hover:text-brand-600 transition-colors"
+          >
+            No categories selected yet — click to choose which categories appear in the bar
+          </button>
+        ) : (
+          <SortableSelectedList
+            title="Display order in categories bar"
+            items={orderedItems}
+            onReorder={onChange}
+            onRemove={(key) => onChange(selected.filter((k) => k !== key))}
+          />
+        )}
+      </div>
+
+      {isModalOpen && (
+        <CategoryPickerModal
+          categories={categories}
+          initialSelected={selected}
+          onClose={closeModal}
+          onSave={(next) => {
+            onChange(next);
+            closeModal();
+          }}
         />
-      </div>
+      )}
+    </div>
+  );
+}
 
-      {/* Product List Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
-        {filtered.map((prod) => {
-          const isSelected = selected.includes(prod.id) || selected.includes(prod.slug);
-          const imgSrc = prod.image || (prod.images && prod.images[0]) || '';
-          return (
-            <div
-              key={prod.id || prod.slug}
-              onClick={() => toggleProduct(prod.id || prod.slug)}
-              className={`flex items-center gap-3 p-2.5 rounded-xl border cursor-pointer transition-all select-none ${
-                isSelected
-                  ? 'bg-brand-50/90 border-brand-400 shadow-2xs'
-                  : 'bg-white border-slate-200 hover:border-slate-300'
-              }`}
+// ─── Product helpers (API returns featuredImage + categories[]; mock data uses image + category) ──
+const getProductImage = (p) => p?.featuredImage || p?.image || (Array.isArray(p?.images) && p.images[0]) || '';
+const getProductCategoryNames = (p) => {
+  if (Array.isArray(p?.categories) && p.categories.length > 0) {
+    return p.categories.map((c) => (typeof c === 'string' ? c : c?.name)).filter(Boolean);
+  }
+  return typeof p?.category === 'string' && p.category ? p.category.split(',').map((c) => c.trim()) : [];
+};
+const getProductPrice = (p) => {
+  const n = parseFloat(p?.price ?? p?.minPrice ?? 0) || 0;
+  return `₹${n.toLocaleString('en-IN')}`;
+};
+
+// ─── Sub-Component: Product Picker Modal (live search + category filter) ─────
+function ProductPickerModal({ products, initialSelected, max, onSave, onClose }) {
+  const [draft, setDraft] = useState(initialSelected);
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('all');
+
+  // Category options come from the products themselves, with counts
+  const categoryOptions = useMemo(() => {
+    const counts = new Map();
+    products.forEach((p) => getProductCategoryNames(p).forEach((c) => counts.set(c, (counts.get(c) || 0) + 1)));
+    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [products]);
+
+  const visibleProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return products.filter((p) => {
+      const cats = getProductCategoryNames(p);
+      if (category !== 'all' && !cats.includes(category)) return false;
+      if (!q) return true;
+      return (
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q) ||
+        cats.some((c) => c.toLowerCase().includes(q))
+      );
+    });
+  }, [products, search, category]);
+
+  const keyOf = (p) => p.id || p.slug;
+  const orderOf = (p) => draft.findIndex((k) => k === p.id || (p.slug && k === p.slug)) + 1;
+  const isFull = draft.length >= max;
+
+  const toggle = (p) => {
+    if (orderOf(p)) {
+      setDraft((prev) => prev.filter((k) => k !== p.id && k !== p.slug));
+    } else if (!isFull) {
+      setDraft((prev) => [...prev, keyOf(p)]); // new picks go to the end of the order
+    } else {
+      toast.error(`You can select up to ${max} products per section.`);
+    }
+  };
+
+  return (
+    <PickerModalShell
+      titleId="product-picker-title"
+      title="Select Products"
+      subtitle={`Choose up to ${max} products. New picks are added to the end of the order.`}
+      counter={
+        <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${isFull ? 'bg-amber-100 text-amber-800' : 'bg-brand-100 text-brand-700'}`}>
+          {draft.length} / {max} selected
+        </span>
+      }
+      toolbar={
+        <>
+          <PickerSearchInput value={search} onChange={setSearch} placeholder="Search by product name, SKU or category..." />
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            aria-label="Filter by category"
+            className="sm:w-56 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/15 cursor-pointer"
+          >
+            <option value="all">All categories ({products.length})</option>
+            {categoryOptions.map(([name, count]) => (
+              <option key={name} value={name}>{name} ({count})</option>
+            ))}
+          </select>
+        </>
+      }
+      notice={
+        isFull && (
+          <div className="mx-5 mt-3 text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            Maximum of {max} products reached. Untick a product to choose a different one.
+          </div>
+        )
+      }
+      onClear={() => setDraft([])}
+      canClear={draft.length > 0}
+      onCancel={onClose}
+      onSave={() => onSave(draft)}
+      canSave={!isSameOrder(draft, initialSelected)}
+      saveLabel={`Save selection (${draft.length})`}
+    >
+      {visibleProducts.length > 0 && (
+        <p className="mb-2 text-[11px] font-semibold text-slate-500">
+          {visibleProducts.length === products.length
+            ? `${products.length} products`
+            : `Showing ${visibleProducts.length} of ${products.length} products`}
+          {category !== 'all' ? ` in ${category}` : ''}
+        </p>
+      )}
+      {visibleProducts.length === 0 ? (
+        <PickerEmptyState text={`No products match${search ? ` "${search}"` : ''}${category !== 'all' ? ` in ${category}` : ''}.`} />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {visibleProducts.map((p) => {
+            const order = orderOf(p);
+            const disabled = !order && isFull;
+            const img = getProductImage(p);
+            return (
+              <button
+                type="button"
+                key={keyOf(p)}
+                onClick={() => toggle(p)}
+                aria-pressed={!!order}
+                aria-disabled={disabled}
+                className={`flex items-center gap-3 p-2.5 rounded-xl border text-left transition-all ${
+                  order
+                    ? 'bg-brand-50/90 border-brand-400 shadow-2xs'
+                    : disabled
+                      ? 'bg-white border-slate-200 opacity-50 cursor-not-allowed'
+                      : 'bg-white border-slate-200 hover:border-brand-300 hover:bg-slate-50'
+                }`}
+              >
+                <PickerOrderBadge order={order || null} />
+                {img ? (
+                  <img src={img} alt="" className="w-10 h-10 rounded-lg object-cover bg-slate-100 shrink-0 border border-slate-200" />
+                ) : (
+                  <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                    <span className="material-symbols-outlined text-[18px]">inventory_2</span>
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-slate-900 truncate leading-tight">{p.name}</div>
+                  <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5 min-w-0">
+                    <span className="font-semibold text-brand-600 shrink-0">{getProductPrice(p)}</span>
+                    <span>•</span>
+                    <span className="truncate">{getProductCategoryNames(p).join(', ') || 'Uncategorized'}</span>
+                  </div>
+                  {p.sku && <div className="text-[10px] text-slate-400 font-mono truncate">{p.sku}</div>}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </PickerModalShell>
+  );
+}
+
+// ─── Sub-Component: Product Picker (ordering box + modal, max 8) ─────────────
+function ProductPicker({ products = [], selected = [], onChange, max = MAX_SECTION_PRODUCTS }) {
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const closeModal = useCallback(() => setIsModalOpen(false), []);
+
+  const isOverLimit = selected.length > max;
+
+  const orderedItems = selected.map((key) => {
+    const prod = products.find((p) => p.id === key || p.slug === key);
+    return prod
+      ? {
+          id: key,
+          label: prod.name,
+          image: getProductImage(prod),
+          sub: `${getProductPrice(prod)} • ${getProductCategoryNames(prod).join(', ') || 'Uncategorized'}`,
+        }
+      : { id: key, label: 'Product not found (deleted?)', image: '', missing: true };
+  });
+
+  return (
+    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold text-slate-800">Curated Products</span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+              selected.length >= max ? 'bg-amber-100 text-amber-800' : 'bg-brand-100 text-brand-700'
+            }`}
+          >
+            {selected.length} / {max}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {selected.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              className="text-[11px] font-bold text-rose-600 hover:text-rose-800 hover:underline"
             >
-              <input
-                type="checkbox"
-                checked={isSelected}
-                onChange={() => {}} // Handled by container click
-                className="w-4 h-4 rounded text-brand-600 border-slate-300 focus:ring-brand-500 shrink-0 cursor-pointer"
-              />
-
-              {imgSrc ? (
-                <img
-                  src={imgSrc}
-                  alt={prod.name}
-                  className="w-9 h-9 rounded-lg object-cover bg-slate-100 shrink-0 border border-slate-200"
-                />
-              ) : (
-                <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
-                  <span className="material-symbols-outlined text-[16px]">inventory_2</span>
-                </div>
-              )}
-
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-bold text-slate-900 truncate leading-tight">{prod.name}</div>
-                <div className="flex items-center gap-2 text-[10px] text-slate-500 mt-0.5">
-                  <span className="font-semibold text-brand-600">₹{prod.price || prod.minPrice || '0'}</span>
-                  <span>•</span>
-                  <span className="truncate">{prod.category || 'Hardware'}</span>
-                </div>
-              </div>
-            </div>
-          );
-        })}
+              Clear all
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-sm transition-colors"
+          >
+            <span className="material-symbols-outlined text-[16px] leading-none">add_circle</span>
+            Select Products
+          </button>
+        </div>
       </div>
+
+      {/* Ordering box */}
+      <div className="p-3 rounded-xl bg-white/70 border border-slate-200">
+        {selected.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(true)}
+            className="w-full py-6 rounded-lg border-2 border-dashed border-slate-300 text-[11px] font-semibold text-slate-400 hover:border-brand-300 hover:text-brand-600 transition-colors"
+          >
+            No products selected yet — click to choose up to {max}
+          </button>
+        ) : (
+          <SortableSelectedList
+            title="Display order on home page"
+            items={orderedItems}
+            onReorder={onChange}
+            onRemove={(key) => onChange(selected.filter((k) => k !== key))}
+          />
+        )}
+      </div>
+
+      {isOverLimit && (
+        <p className="text-[11px] font-semibold text-rose-600">
+          This section has {selected.length} products saved, but only the first {max} will be shown. Remove{' '}
+          {selected.length - max} to stay within the limit.
+        </p>
+      )}
+
+      {isModalOpen && (
+        <ProductPickerModal
+          products={products}
+          initialSelected={selected}
+          max={max}
+          onClose={closeModal}
+          onSave={(next) => {
+            onChange(next);
+            closeModal();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -284,6 +703,8 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
 
   // Dedicated Contact Sections State
   const [contactSections, setContactSections] = useState(DEFAULT_CONTACT_SECTIONS);
+  // Policy pages (Privacy, Terms, Refund, Shipping): header & sidebar text stored with the HTML body
+  const [policyMeta, setPolicyMeta] = useState({ badge: '', subtitle: '', navHeading: '' });
 
   // Media Library Selection State
   const [showMediaModal, setShowMediaModal] = useState(false);
@@ -318,6 +739,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
   const isAboutPage = formData.slug === 'about' || pageId === 'page-about-02' || pageId === 'about';
   const isContactPage = formData.slug === 'contact' || pageId === 'page-contact-03' || pageId === 'contact';
   const isStructuredPage = isHomePage || isAboutPage || isContactPage;
+  const isPolicyPage = POLICY_PAGE_SLUGS.includes(formData.slug);
 
   const showToast = (message, type = 'success') => {
     if (type === 'error') {
@@ -346,13 +768,20 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
       }
 
       try {
-        const prodRes = await fetch(`${API_URL}/api/shop/products?limit=100`);
-        if (prodRes.ok) {
+        // The API returns at most 100 products per page: load every page, or products past the first
+        // 100 can't be picked and category counts come out lower than the shop's
+        const all = [];
+        for (let page = 1, totalPages = 1; page <= totalPages && page <= 50; page++) {
+          const prodRes = await fetch(`${API_URL}/api/shop/products?limit=100&page=${page}`);
+          if (!prodRes.ok) break;
           const prodJson = await prodRes.json();
           const items = prodJson.data || prodJson.items || [];
-          if (Array.isArray(items) && items.length > 0) {
-            setAvailableProducts(items);
-          }
+          if (!Array.isArray(items) || items.length === 0) break;
+          all.push(...items);
+          totalPages = Number(prodJson.totalPages || prodJson.pagination?.totalPages) || 1;
+        }
+        if (all.length > 0) {
+          setAvailableProducts(all);
         }
       } catch (e) {
         // use PRODUCTS fallback
@@ -368,13 +797,16 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
         try {
           const page = await fetchAdminPageByIdApi(pageId);
           if (page) {
+            // Policy pages: split the stored content into header/sidebar fields and the HTML body
+            const policy = POLICY_PAGE_SLUGS.includes(page.slug) ? parsePolicyContent(page.content, page.slug) : null;
+            if (policy) setPolicyMeta({ badge: policy.badge, subtitle: policy.subtitle, navHeading: policy.navHeading });
             setFormData({
               id: page.id,
               title: page.title || '',
               slug: page.slug || '',
               subtitle: page.subtitle || '',
               layout: page.layout || 'standard',
-              content: page.content || '',
+              content: policy ? policy.html : page.content || '',
               metaTitle: page.metaTitle || page.title || '',
               metaDescription: page.metaDescription || '',
               metaImage: page.metaImage || '',
@@ -397,13 +829,15 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
           console.error('Failed to load page by ID:', err);
           const fallback = DEFAULT_PAGES.find((p) => p.id === pageId || p.slug === pageId);
           if (fallback) {
+            const policy = POLICY_PAGE_SLUGS.includes(fallback.slug) ? parsePolicyContent(fallback.content, fallback.slug) : null;
+            if (policy) setPolicyMeta({ badge: policy.badge, subtitle: policy.subtitle, navHeading: policy.navHeading });
             setFormData({
               id: fallback.id,
               title: fallback.title,
               slug: fallback.slug,
               subtitle: '',
               layout: 'standard',
-              content: fallback.content,
+              content: policy ? policy.html : fallback.content,
               metaTitle: fallback.metaTitle,
               metaDescription: fallback.metaDescription,
               metaImage: fallback.metaImage || '',
@@ -495,6 +929,8 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
         contentToSave = JSON.stringify(aboutSections);
       } else if (isContactPage) {
         contentToSave = JSON.stringify(contactSections);
+      } else if (isPolicyPage) {
+        contentToSave = serializePolicyContent({ ...policyMeta, html: formData.content || '' });
       }
 
       if (isNew || !formData.id) {
@@ -511,7 +947,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
         const created = await createAdminPageApi(payload);
         showToast('Page created successfully!');
         setTimeout(() => {
-          window.location.href = `/admin/pages/${created.id || created.slug}`;
+          window.location.href = `/logix-portal/pages/${created.id || created.slug}`;
         }, 800);
       } else {
         const payload = {
@@ -586,7 +1022,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
         <div className="flex items-center gap-3">
           <a
-            href="/admin/pages"
+            href="/logix-portal/pages"
             className="p-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors flex items-center justify-center shrink-0"
             title="Back to Pages List"
           >
@@ -847,7 +1283,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                 </div>
 
                 {homeSections.categoriesBar?.mode === 'custom' && (
-                  <CategoryChecklist
+                  <CategoryPicker
                     categories={availableCategories}
                     selected={homeSections.categoriesBar?.selectedCategoryIds || []}
                     onChange={(newSelected) =>
@@ -916,12 +1352,16 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
               const handleAddSlide = () => {
                 const newSlide = {
                   id: `slide-${Date.now()}`,
+                  slideType: 'image_only',
+                  desktopImage: '',
+                  mobileImage: '',
+                  ctaLink: '/shop',
+                  link: '/shop',
                   badge: 'Special Wholesale Tier',
                   title: 'New Hardware Series Release',
                   subtitle: 'Direct OEM supply with GST Tax Invoice and volume discount tiering.',
                   priceText: 'From ₹499.00',
                   ctaText: 'Explore Hardware',
-                  ctaLink: '/shop',
                   image: '',
                   tagPill: 'Verified OEM • Bulk Ready',
                   theme: 'indigo',
@@ -952,32 +1392,44 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                   {/* Slide Tabs Navigation */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {slides.map((slide, idx) => (
-                        <button
-                          key={slide.id || idx}
-                          type="button"
-                          onClick={() => setActiveSlideIndex(idx)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                            activeSlideIndex === idx
-                              ? 'bg-indigo-600 text-white shadow-xs'
-                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                          }`}
-                        >
-                          <span>Slide {idx + 1}</span>
-                          {slides.length > 1 && (
+                      {slides.map((slide, idx) => {
+                        const isSlideImageOnly = (slide.slideType || 'image_only') !== 'image_text';
+                        return (
+                          <button
+                            key={slide.id || idx}
+                            type="button"
+                            onClick={() => setActiveSlideIndex(idx)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                              activeSlideIndex === idx
+                                ? 'bg-indigo-600 text-white shadow-xs'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            }`}
+                          >
+                            <span>Slide {idx + 1}</span>
                             <span
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleRemoveSlide(idx);
-                              }}
-                              className="w-4 h-4 rounded-full hover:bg-black/20 flex items-center justify-center text-[10px] leading-none"
-                              title="Delete Slide"
+                              className={`text-[9px] px-1 py-0.5 rounded font-semibold uppercase ${
+                                activeSlideIndex === idx
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
                             >
-                              ✕
+                              {isSlideImageOnly ? 'Image' : 'Text'}
                             </span>
-                          )}
-                        </button>
-                      ))}
+                            {slides.length > 1 && (
+                              <span
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveSlide(idx);
+                                }}
+                                className="w-4 h-4 rounded-full hover:bg-black/20 flex items-center justify-center text-[10px] leading-none"
+                                title="Delete Slide"
+                              >
+                                ✕
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
 
                       <button
                         type="button"
@@ -994,8 +1446,263 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                     </span>
                   </div>
 
-                  {/* Slide Fields Grid */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {/* Slide Type / Layout Selector */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200/80 rounded-2xl">
+                    <div>
+                      <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[15px] text-indigo-600">view_carousel</span>
+                        <span>Slide Content Type</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Choose 'Image only' for a clickable full banner image or 'Image + Text' for rich titles, badges, and CTAs
+                      </div>
+                    </div>
+
+                    <div className="inline-flex p-1 bg-white border border-slate-200 rounded-xl shadow-2xs shrink-0 self-start sm:self-auto">
+                      <button
+                        type="button"
+                        onClick={() => updateSlideField('slideType', 'image_only')}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                          (currentSlide.slideType || 'image_only') !== 'image_text'
+                            ? 'bg-indigo-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[14px]">image</span>
+                        <span>Image only</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => updateSlideField('slideType', 'image_text')}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                          currentSlide.slideType === 'image_text'
+                            ? 'bg-indigo-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[14px]">article</span>
+                        <span>Image + Text</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Slide Content Fields */}
+                  {(currentSlide.slideType || 'image_only') !== 'image_text' ? (
+                    /* Image Only Mode: Destination Link, Desktop Image & Mobile Image */
+                    <div className="space-y-4 pt-1">
+                      {/* Destination Link */}
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[14px] text-indigo-600">link</span>
+                          <span>Banner Redirection Link</span>
+                          <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={currentSlide.ctaLink || currentSlide.link || ''}
+                          onChange={(e) => {
+                            updateSlideField('ctaLink', e.target.value);
+                            updateSlideField('link', e.target.value);
+                          }}
+                          placeholder="e.g. /shop, /shop?category=monitors or https://..."
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                        />
+                        <p className="text-[11px] text-slate-400">
+                          Clicking this banner slide on the storefront redirects customers directly to this destination link.
+                        </p>
+                      </div>
+
+                      {/* Desktop & Mobile Images Grid */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* Desktop Image */}
+                        <div className="space-y-2 p-4 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <label className="text-xs font-bold text-slate-800 flex items-center gap-1">
+                                <span className="material-symbols-outlined text-[15px] text-indigo-600">desktop_windows</span>
+                                <span>Desktop Banner Image</span>
+                              </label>
+                              <p className="text-[10px] text-slate-400">Displayed on desktop screens (e.g. 1920×600)</p>
+                            </div>
+                            {(currentSlide.desktopImage || currentSlide.image) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openMediaLibrary((media) => {
+                                    const cleanUrl = cleanMediaUrl(media);
+                                    updateSlideField('desktopImage', cleanUrl);
+                                    updateSlideField('image', cleanUrl);
+                                  })
+                                }
+                                className="text-xs text-brand-600 hover:text-brand-700 font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <span className="material-symbols-outlined text-[14px]">swap_horiz</span>
+                                <span>Change Image</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {(currentSlide.desktopImage || currentSlide.image) ? (
+                            <div className="space-y-2">
+                              <div className="relative w-full h-36 rounded-xl overflow-hidden border border-slate-200 bg-slate-900 flex items-center justify-center">
+                                <img
+                                  src={resolveMediaDisplayUrl(currentSlide.desktopImage || currentSlide.image)}
+                                  alt="Desktop Banner Preview"
+                                  className="w-full h-full object-cover object-center"
+                                />
+                              </div>
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-600 truncate max-w-[220px]" title={currentSlide.desktopImage || currentSlide.image}>
+                                  {currentSlide.desktopImage || currentSlide.image}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openMediaLibrary((media) => {
+                                        const cleanUrl = cleanMediaUrl(media);
+                                        updateSlideField('desktopImage', cleanUrl);
+                                        updateSlideField('image', cleanUrl);
+                                      })
+                                    }
+                                    className="text-brand-600 hover:text-brand-700 font-bold hover:underline cursor-pointer"
+                                  >
+                                    Replace
+                                  </button>
+                                  <span className="text-slate-300">•</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      updateSlideField('desktopImage', '');
+                                      updateSlideField('image', '');
+                                    }}
+                                    className="text-rose-500 hover:text-rose-700 font-bold hover:underline cursor-pointer"
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <div
+                              onClick={() =>
+                                openMediaLibrary((media) => {
+                                  const cleanUrl = cleanMediaUrl(media);
+                                  updateSlideField('desktopImage', cleanUrl);
+                                  updateSlideField('image', cleanUrl);
+                                })
+                              }
+                              className="border-2 border-dashed border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/20 rounded-xl p-6 text-center text-slate-400 text-xs flex flex-col items-center justify-center gap-2 bg-slate-50/50 cursor-pointer transition-all group select-none min-h-[144px]"
+                            >
+                              <div className="p-2.5 rounded-xl bg-white border border-slate-200 shadow-2xs group-hover:scale-105 group-hover:border-indigo-200 transition-all">
+                                <span className="material-symbols-outlined text-indigo-600 text-xl">upload</span>
+                              </div>
+                              <div>
+                                <div className="font-bold text-slate-700 text-xs group-hover:text-indigo-600 transition-colors">
+                                  Select Desktop Image
+                                </div>
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  Click to choose from Media Library
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Mobile Image */}
+                        <div className="space-y-2 p-4 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <label className="text-xs font-bold text-slate-800 flex items-center gap-1">
+                                <span className="material-symbols-outlined text-[15px] text-indigo-600">smartphone</span>
+                                <span>Mobile Banner Image</span>
+                              </label>
+                              <p className="text-[10px] text-slate-400">Displayed on mobile screens (e.g. 750×600)</p>
+                            </div>
+                            {currentSlide.mobileImage && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openMediaLibrary((media) => {
+                                    const cleanUrl = cleanMediaUrl(media);
+                                    updateSlideField('mobileImage', cleanUrl);
+                                  })
+                                }
+                                className="text-xs text-brand-600 hover:text-brand-700 font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <span className="material-symbols-outlined text-[14px]">swap_horiz</span>
+                                <span>Change Image</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {currentSlide.mobileImage ? (
+                            <div className="space-y-2">
+                              <div className="relative w-full h-36 rounded-xl overflow-hidden border border-slate-200 bg-slate-900 flex items-center justify-center">
+                                <img
+                                  src={resolveMediaDisplayUrl(currentSlide.mobileImage)}
+                                  alt="Mobile Banner Preview"
+                                  className="w-full h-full object-cover object-center"
+                                />
+                              </div>
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-600 truncate max-w-[220px]" title={currentSlide.mobileImage}>
+                                  {currentSlide.mobileImage}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openMediaLibrary((media) => {
+                                        const cleanUrl = cleanMediaUrl(media);
+                                        updateSlideField('mobileImage', cleanUrl);
+                                      })
+                                    }
+                                    className="text-brand-600 hover:text-brand-700 font-bold hover:underline cursor-pointer"
+                                  >
+                                    Replace
+                                  </button>
+                                  <span className="text-slate-300">•</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateSlideField('mobileImage', '')}
+                                    className="text-rose-500 hover:text-rose-700 font-bold hover:underline cursor-pointer"
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <div
+                              onClick={() =>
+                                openMediaLibrary((media) => {
+                                  const cleanUrl = cleanMediaUrl(media);
+                                  updateSlideField('mobileImage', cleanUrl);
+                                })
+                              }
+                              className="border-2 border-dashed border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/20 rounded-xl p-6 text-center text-slate-400 text-xs flex flex-col items-center justify-center gap-2 bg-slate-50/50 cursor-pointer transition-all group select-none min-h-[144px]"
+                            >
+                              <div className="p-2.5 rounded-xl bg-white border border-slate-200 shadow-2xs group-hover:scale-105 group-hover:border-indigo-200 transition-all">
+                                <span className="material-symbols-outlined text-indigo-600 text-xl">upload</span>
+                              </div>
+                              <div>
+                                <div className="font-bold text-slate-700 text-xs group-hover:text-indigo-600 transition-colors">
+                                  Select Mobile Image
+                                </div>
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  Optional: If empty, desktop image is used on mobile
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    /* Existing Image + Text Form Grid */
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div className="space-y-1">
                       <label className="text-[11px] font-bold text-slate-700">Badge Label</label>
                       <input
@@ -1172,8 +1879,9 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                       )}
                     </div>
                   </div>
-                </div>
-              );
+                )}
+              </div>
+            );
             })()}
           </div>
 
@@ -1255,6 +1963,40 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                   </div>
                 </div>
 
+                {/* "View All" link (leave the text empty to hide the link) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">View All Link Text</label>
+                    <input
+                      type="text"
+                      value={homeSections.latestProducts?.viewAllText || ''}
+                      onChange={(e) =>
+                        setHomeSections({
+                          ...homeSections,
+                          latestProducts: { ...homeSections.latestProducts, viewAllText: e.target.value },
+                        })
+                      }
+                      placeholder="e.g. View All Latest"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">View All Link URL</label>
+                    <input
+                      type="text"
+                      value={homeSections.latestProducts?.viewAllLink || ''}
+                      onChange={(e) =>
+                        setHomeSections({
+                          ...homeSections,
+                          latestProducts: { ...homeSections.latestProducts, viewAllLink: e.target.value },
+                        })
+                      }
+                      placeholder="/shop"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                </div>
+
                 {/* Selection Mode Controls */}
                 <div className="space-y-3 pt-2 border-t border-slate-100">
                   <div className="flex flex-wrap items-center gap-3 bg-slate-50 p-2.5 rounded-2xl border border-slate-200">
@@ -1264,7 +2006,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                         type="radio"
                         name="latestProductsMode"
                         value="automatic"
-                        checked={homeSections.latestProducts?.mode === 'automatic' || !homeSections.latestProducts?.mode}
+                        checked={homeSections.latestProducts?.mode !== 'manual'}
                         onChange={() =>
                           setHomeSections({
                             ...homeSections,
@@ -1276,22 +2018,6 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                       <span>All Latest (Auto-Newest)</span>
                     </label>
 
-                    <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-800">
-                      <input
-                        type="radio"
-                        name="latestProductsMode"
-                        value="category"
-                        checked={homeSections.latestProducts?.mode === 'category'}
-                        onChange={() =>
-                          setHomeSections({
-                            ...homeSections,
-                            latestProducts: { ...homeSections.latestProducts, mode: 'category' },
-                          })
-                        }
-                        className="text-emerald-600 focus:ring-emerald-500"
-                      />
-                      <span>Filter by Specific Category</span>
-                    </label>
 
                     <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-800">
                       <input
@@ -1311,22 +2037,6 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                     </label>
                   </div>
 
-                  {homeSections.latestProducts?.mode === 'category' && (
-                    <CategoryChecklist
-                      categories={availableCategories}
-                      selected={homeSections.latestProducts?.selectedCategoryIds || []}
-                      onChange={(newSelected) =>
-                        setHomeSections({
-                          ...homeSections,
-                          latestProducts: {
-                            ...homeSections.latestProducts,
-                            selectedCategoryIds: newSelected,
-                          },
-                        })
-                      }
-                    />
-                  )}
-
                   {homeSections.latestProducts?.mode === 'manual' && (
                     <ProductPicker
                       products={availableProducts}
@@ -1338,13 +2048,6 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                             ...homeSections.latestProducts,
                             selectedProductIds: newSelected,
                           },
-                        })
-                      }
-                      limit={homeSections.latestProducts?.limit || 4}
-                      onLimitChange={(lim) =>
-                        setHomeSections({
-                          ...homeSections,
-                          latestProducts: { ...homeSections.latestProducts, limit: lim },
                         })
                       }
                     />
@@ -1432,6 +2135,40 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                   </div>
                 </div>
 
+                {/* "View All" link (leave the text empty to hide the link) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">View All Link Text</label>
+                    <input
+                      type="text"
+                      value={homeSections.featuredProducts?.viewAllText || ''}
+                      onChange={(e) =>
+                        setHomeSections({
+                          ...homeSections,
+                          featuredProducts: { ...homeSections.featuredProducts, viewAllText: e.target.value },
+                        })
+                      }
+                      placeholder="e.g. View All Latest"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">View All Link URL</label>
+                    <input
+                      type="text"
+                      value={homeSections.featuredProducts?.viewAllLink || ''}
+                      onChange={(e) =>
+                        setHomeSections({
+                          ...homeSections,
+                          featuredProducts: { ...homeSections.featuredProducts, viewAllLink: e.target.value },
+                        })
+                      }
+                      placeholder="/shop"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                </div>
+
                 {/* Selection Mode Controls */}
                 <div className="space-y-3 pt-2 border-t border-slate-100">
                   <div className="flex flex-wrap items-center gap-3 bg-slate-50 p-2.5 rounded-2xl border border-slate-200">
@@ -1441,7 +2178,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                         type="radio"
                         name="featuredProductsMode"
                         value="automatic"
-                        checked={homeSections.featuredProducts?.mode === 'automatic' || !homeSections.featuredProducts?.mode}
+                        checked={homeSections.featuredProducts?.mode !== 'manual'}
                         onChange={() =>
                           setHomeSections({
                             ...homeSections,
@@ -1453,22 +2190,6 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                       <span>All Featured (Curated Flag)</span>
                     </label>
 
-                    <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-800">
-                      <input
-                        type="radio"
-                        name="featuredProductsMode"
-                        value="category"
-                        checked={homeSections.featuredProducts?.mode === 'category'}
-                        onChange={() =>
-                          setHomeSections({
-                            ...homeSections,
-                            featuredProducts: { ...homeSections.featuredProducts, mode: 'category' },
-                          })
-                        }
-                        className="text-brand-600 focus:ring-brand-500"
-                      />
-                      <span>Filter by Specific Category</span>
-                    </label>
 
                     <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-800">
                       <input
@@ -1488,22 +2209,6 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                     </label>
                   </div>
 
-                  {homeSections.featuredProducts?.mode === 'category' && (
-                    <CategoryChecklist
-                      categories={availableCategories}
-                      selected={homeSections.featuredProducts?.selectedCategoryIds || []}
-                      onChange={(newSelected) =>
-                        setHomeSections({
-                          ...homeSections,
-                          featuredProducts: {
-                            ...homeSections.featuredProducts,
-                            selectedCategoryIds: newSelected,
-                          },
-                        })
-                      }
-                    />
-                  )}
-
                   {homeSections.featuredProducts?.mode === 'manual' && (
                     <ProductPicker
                       products={availableProducts}
@@ -1515,13 +2220,6 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                             ...homeSections.featuredProducts,
                             selectedProductIds: newSelected,
                           },
-                        })
-                      }
-                      limit={homeSections.featuredProducts?.limit || 4}
-                      onLimitChange={(lim) =>
-                        setHomeSections({
-                          ...homeSections,
-                          featuredProducts: { ...homeSections.featuredProducts, limit: lim },
                         })
                       }
                     />
@@ -1909,6 +2607,40 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                   </div>
                 </div>
 
+                {/* "View All" link (leave the text empty to hide the link) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">View All Link Text</label>
+                    <input
+                      type="text"
+                      value={homeSections.topSellingProducts?.viewAllText || ''}
+                      onChange={(e) =>
+                        setHomeSections({
+                          ...homeSections,
+                          topSellingProducts: { ...homeSections.topSellingProducts, viewAllText: e.target.value },
+                        })
+                      }
+                      placeholder="e.g. View All Latest"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">View All Link URL</label>
+                    <input
+                      type="text"
+                      value={homeSections.topSellingProducts?.viewAllLink || ''}
+                      onChange={(e) =>
+                        setHomeSections({
+                          ...homeSections,
+                          topSellingProducts: { ...homeSections.topSellingProducts, viewAllLink: e.target.value },
+                        })
+                      }
+                      placeholder="/shop"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                </div>
+
                 {/* Automation vs Manual Selection Mode */}
                 <div className="space-y-3 pt-2 border-t border-slate-100">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-50/60 p-3 rounded-2xl border border-amber-200">
@@ -1967,13 +2699,6 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                             ...homeSections.topSellingProducts,
                             selectedProductIds: newSelected,
                           },
-                        })
-                      }
-                      limit={homeSections.topSellingProducts?.limit || 4}
-                      onLimitChange={(lim) =>
-                        setHomeSections({
-                          ...homeSections,
-                          topSellingProducts: { ...homeSections.topSellingProducts, limit: lim },
                         })
                       }
                     />
@@ -2063,6 +2788,40 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                   </div>
                 </div>
 
+                {/* "View All" link (leave the text empty to hide the link) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">View All Link Text</label>
+                    <input
+                      type="text"
+                      value={homeSections.trendingProducts?.viewAllText || ''}
+                      onChange={(e) =>
+                        setHomeSections({
+                          ...homeSections,
+                          trendingProducts: { ...homeSections.trendingProducts, viewAllText: e.target.value },
+                        })
+                      }
+                      placeholder="e.g. View All Latest"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">View All Link URL</label>
+                    <input
+                      type="text"
+                      value={homeSections.trendingProducts?.viewAllLink || ''}
+                      onChange={(e) =>
+                        setHomeSections({
+                          ...homeSections,
+                          trendingProducts: { ...homeSections.trendingProducts, viewAllLink: e.target.value },
+                        })
+                      }
+                      placeholder="/shop"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                </div>
+
                 {/* Automation vs Manual Selection Mode */}
                 <div className="space-y-3 pt-2 border-t border-slate-100">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-rose-50/60 p-3 rounded-2xl border border-rose-200">
@@ -2121,13 +2880,6 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                             ...homeSections.trendingProducts,
                             selectedProductIds: newSelected,
                           },
-                        })
-                      }
-                      limit={homeSections.trendingProducts?.limit || 4}
-                      onLimitChange={(lim) =>
-                        setHomeSections({
-                          ...homeSections,
-                          trendingProducts: { ...homeSections.trendingProducts, limit: lim },
                         })
                       }
                     />
@@ -2549,7 +3301,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                 </span>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">Core Operational Pillars (3 Feature Cards)</h3>
-                  <p className="text-[11px] text-slate-500">Key differentiators why wholesale buyers choose TradeLogix</p>
+                  <p className="text-[11px] text-slate-500">Key differentiators why wholesale buyers choose {getPlatformName()}</p>
                 </div>
               </div>
 
@@ -2743,6 +3495,38 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
                     />
                   </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-slate-700">Note under GSTIN</label>
+                    <input
+                      type="text"
+                      value={aboutSections.accreditation?.gstinNote || ''}
+                      onChange={(e) =>
+                        setAboutSections({
+                          ...aboutSections,
+                          accreditation: { ...aboutSections.accreditation, gstinNote: e.target.value },
+                        })
+                      }
+                      placeholder="e.g. Active & Verified (leave empty to hide)"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-slate-700">Note under PAN</label>
+                    <input
+                      type="text"
+                      value={aboutSections.accreditation?.panNote || ''}
+                      onChange={(e) =>
+                        setAboutSections({
+                          ...aboutSections,
+                          accreditation: { ...aboutSections.accreditation, panNote: e.target.value },
+                        })
+                      }
+                      placeholder="e.g. Income Tax Department (leave empty to hide)"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
                 </div>
 
                 <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 text-xs text-indigo-900 flex items-start gap-3">
@@ -2751,7 +3535,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                     <p className="font-bold">Automated Central Corporate Details</p>
                     <p className="text-[11px] text-indigo-800 leading-relaxed">
                       Company Legal Name, GSTIN, PAN, CIN, Registered Dock Office Address, and Fulfillment Node are synchronized live from your central settings. You can edit them anytime under{' '}
-                      <a href="/admin/settings" className="font-bold underline hover:text-indigo-950">
+                      <a href="/logix-portal/settings" className="font-bold underline hover:text-indigo-950">
                         Admin Settings &gt; Corporate Info
                       </a>.
                     </p>
@@ -3147,21 +3931,20 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                         </div>
 
                         <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-slate-600">Phone Extension</label>
-                          <input
-                            type="text"
+                          <label className="text-[10px] font-bold text-slate-600">Phone Number</label>
+                          <PhoneInputField
                             value={dept.phone || ''}
-                            onChange={(e) =>
+                            onChange={(phone) =>
                               setContactSections({
                                 ...contactSections,
                                 departments: {
                                   ...contactSections.departments,
-                                  [key]: { ...dept, phone: e.target.value },
+                                  [key]: { ...dept, phone },
                                 },
                               })
                             }
-                            placeholder="+91 22 6912 3456"
-                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono"
+                            inputClass="w-full h-8 bg-white border-slate-200 text-xs font-mono"
+                            buttonClass="bg-slate-50 border-slate-200"
                           />
                         </div>
                       </div>
@@ -3188,20 +3971,38 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
 
                         <div className="space-y-1">
                           <label className="text-[10px] font-bold text-slate-600">WhatsApp Desk</label>
+                          <PhoneInputField
+                            value={dept.whatsapp || ''}
+                            onChange={(whatsapp) =>
+                              setContactSections({
+                                ...contactSections,
+                                departments: {
+                                  ...contactSections.departments,
+                                  [key]: { ...dept, whatsapp },
+                                },
+                              })
+                            }
+                            inputClass="w-full h-8 bg-white border-slate-200 text-xs font-mono"
+                            buttonClass="bg-slate-50 border-slate-200"
+                          />
+                        </div>
+
+                        <div className="space-y-1 sm:col-span-2">
+                          <label className="text-[10px] font-bold text-slate-600">Email Button Label</label>
                           <input
                             type="text"
-                            value={dept.whatsapp || ''}
+                            value={dept.actionLabel ?? ''}
                             onChange={(e) =>
                               setContactSections({
                                 ...contactSections,
                                 departments: {
                                   ...contactSections.departments,
-                                  [key]: { ...dept, whatsapp: e.target.value },
+                                  [key]: { ...dept, actionLabel: e.target.value },
                                 },
                               })
                             }
-                            placeholder="+91 98200 12345"
-                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono"
+                            placeholder="e.g. Email Sales Desk (leave empty to hide the button)"
+                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
                           />
                         </div>
                       </div>
@@ -3449,6 +4250,52 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
               </div>
             </div>
 
+            {/* Policy pages: header badge, subtitle and sidebar heading (empty = hidden on the page) */}
+            {isPolicyPage && (
+              <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Page Header & Sidebar</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Text shown in the banner above the policy and in the sidebar. Leave a field empty to hide it.
+                    The "Last updated" date is set automatically when you save. The sidebar lists the published
+                    policy pages using their navigation labels.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-800">Header Badge</label>
+                    <input
+                      type="text"
+                      value={policyMeta.badge}
+                      onChange={(e) => setPolicyMeta({ ...policyMeta, badge: e.target.value })}
+                      placeholder="e.g. Data Security & Legal Policy"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-800">Sidebar Heading</label>
+                    <input
+                      type="text"
+                      value={policyMeta.navHeading}
+                      onChange={(e) => setPolicyMeta({ ...policyMeta, navHeading: e.target.value })}
+                      placeholder="e.g. Corporate Legal Policies"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <label className="text-xs font-bold text-slate-800">Header Subtitle</label>
+                    <input
+                      type="text"
+                      value={policyMeta.subtitle}
+                      onChange={(e) => setPolicyMeta({ ...policyMeta, subtitle: e.target.value })}
+                      placeholder="e.g. Governed under IT Act 2000 & Digital Data Protection Standards"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Rich Content Editor with TinyMCE */}
             <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-4">
               <div className="flex items-center justify-between">
@@ -3689,14 +4536,14 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                   )}
                 </div>
                 <div className="text-sm text-blue-700 font-medium hover:underline cursor-pointer leading-tight">
-                  {formData.metaTitle || formData.title || 'TradeLogix Wholesale Commerce'}
+                  {formData.metaTitle || formData.title || getPlatformName()}
                 </div>
                 <div className="text-[11px] text-slate-600 leading-relaxed">
                   {formData.metaDescription ||
                     (isHomePage
                       ? 'Direct B2B wholesale electronics distribution platform with verified GST ITC invoices and tier volume pricing.'
                       : formData.content?.substring(0, 140)) ||
-                    'TradeLogix Wholesale Enterprise B2B hardware distribution and catalog.'}
+                    `${getPlatformName()} B2B wholesale catalog.`}
                 </div>
               </div>
             </div>
@@ -3729,14 +4576,14 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
                     tradelogix.in
                   </div>
                   <div className="text-xs font-bold text-slate-900 line-clamp-1">
-                    {formData.metaTitle || formData.title || 'TradeLogix Wholesale Commerce'}
+                    {formData.metaTitle || formData.title || getPlatformName()}
                   </div>
                   <div className="text-[10px] text-slate-500 line-clamp-2 leading-relaxed">
                     {formData.metaDescription ||
                       (isHomePage
                         ? 'Direct B2B wholesale electronics distribution platform with verified GST ITC invoices and tier volume pricing.'
                         : formData.content?.substring(0, 100)) ||
-                      'TradeLogix Wholesale Enterprise B2B hardware distribution and catalog.'}
+                      `${getPlatformName()} B2B wholesale catalog.`}
                   </div>
                 </div>
               </div>
@@ -3804,7 +4651,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
             >
               <div className="border-b border-slate-100 pb-6 mb-6 space-y-2">
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-50 text-brand-700 text-[10px] font-bold uppercase tracking-wider">
-                  <span>TradeLogix Document</span>
+                  <span>{formData.title || getPlatformName()}</span>
                 </div>
                 <h1 className="text-2xl sm:text-4xl font-black font-display text-slate-900">{formData.title}</h1>
               </div>

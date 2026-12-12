@@ -1,6 +1,5 @@
 @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap');
 @import 'react-country-state-city/dist/react-country-state-city.css';
-@import 'react-phone-input-2/lib/style.css';
 @import 'sweetalert2/dist/sweetalert2.min.css';
 @import 'sonner/dist/styles.css';
 
@@ -71,57 +70,6 @@
 
 .animate-float {
   animation: float 4s ease-in-out infinite;
-}
-
-/* ================= Custom Overrides for react-phone-input-2 ================= */
-.react-tel-input {
-  width: 100% !important;
-  font-family: inherit !important;
-}
-
-.react-tel-input .form-control {
-  width: 100% !important;
-  height: 42px !important;
-  border-radius: 0.75rem !important;
-  border: 1px solid #e2e8f0 !important;
-  background-color: #f8fafc !important;
-  font-size: 0.8125rem !important;
-  color: #0f172a !important;
-  font-family: inherit !important;
-  font-weight: 600 !important;
-  padding-left: 48px !important;
-  transition: all 0.2s ease-in-out !important;
-}
-
-.react-tel-input .form-control:focus {
-  background-color: #ffffff !important;
-  border-color: #4f46e5 !important;
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12) !important;
-}
-
-.react-tel-input .flag-dropdown {
-  border-radius: 0.75rem 0 0 0.75rem !important;
-  border: 1px solid #e2e8f0 !important;
-  border-right: none !important;
-  background-color: #f8fafc !important;
-}
-
-.react-tel-input .selected-flag {
-  border-radius: 0.75rem 0 0 0.75rem !important;
-  padding: 0 8px 0 10px !important;
-}
-
-.react-tel-input .selected-flag:hover,
-.react-tel-input .selected-flag:focus {
-  background-color: #f1f5f9 !important;
-}
-
-.react-tel-input .country-list {
-  border-radius: 0.75rem !important;
-  border: 1px solid #e2e8f0 !important;
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1) !important;
-  font-size: 0.75rem !important;
-  z-index: 60 !important;
 }
 
 /* ================= Custom Overrides for react-country-state-city ================= */
@@ -304,3 +252,24 @@
   margin-bottom: 1.75rem;
 }
 
+
+/* Hide scrollbars on horizontally scrollable strips (scrolling still works by touch, wheel and arrows) */
+@layer utilities {
+  .scrollbar-none {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Pre-hydration auth UI: components render BOTH variants identically on server and client, and the
+   inline script in BaseLayout sets html.tradelogix-auth-active before first paint to pick one.
+   This avoids React hydration mismatches without flashing "Sign In" for signed-in users. */
+html.tradelogix-auth-active .auth-signed-out-only {
+  display: none !important;
+}
+html:not(.tradelogix-auth-active) .auth-signed-in-only {
+  display: none !important;
+}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
 import { confirmDialog } from '../../utils/dialogs.js';
+import { apiDelete, deleteEach } from '../../utils/apiDelete.js';
 import { 
   Building2, Plus, Trash2, Search, RefreshCw, X, Pencil, 
   MapPin, CheckCircle2, AlertTriangle, Hash, Layers, Package
@@ -48,7 +49,7 @@ export default function WarehouseManager() {
     setIsLoading(true);
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/warehouses`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/warehouses`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (res.ok) {
@@ -111,7 +112,7 @@ export default function WarehouseManager() {
 
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/warehouses`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/warehouses`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -166,7 +167,7 @@ export default function WarehouseManager() {
 
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/warehouses/${editModal.id}`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/warehouses/${editModal.id}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -203,24 +204,16 @@ export default function WarehouseManager() {
     if (!ok) return;
 
     try {
-      const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/warehouses/${whId}`, {
-        method: 'DELETE',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (res.ok) {
-        showToast(`Warehouse '${whName}' deleted.`);
-      } else {
-        deleteWarehouse(whId);
-        showToast(`Warehouse '${whName}' deleted.`);
-      }
-    } catch {
-      deleteWarehouse(whId);
-      showToast(`Warehouse '${whName}' deleted.`);
-    } finally {
-      setSelected(prev => prev.filter(id => id !== whId));
+      await apiDelete(`${API_URL}/api/logix-portal/warehouses/${whId}`, getAuthToken());
+    } catch (err) {
+      showToast(err.message, 'error');
       loadWarehouses();
+      return;
     }
+    deleteWarehouse(whId);
+    showToast(`Warehouse '${whName}' deleted.`);
+    setSelected(prev => prev.filter(id => id !== whId));
+    loadWarehouses();
   };
 
   const handleBulkDelete = async () => {
@@ -234,19 +227,13 @@ export default function WarehouseManager() {
     });
     if (!ok) return;
 
-    for (const id of selected) {
-      try {
-        const token = getAuthToken();
-        await fetch(`${API_URL}/api/admin/warehouses/${id}`, {
-          method: 'DELETE',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-      } catch {
-        deleteWarehouse(id);
-      }
-    }
-    showToast(`Deleted ${selected.length} warehouse(s).`);
-    setSelected([]);
+    const { deleted, failed, firstError } = await deleteEach(selected, async (id) => {
+      await apiDelete(`${API_URL}/api/logix-portal/warehouses/${id}`, getAuthToken());
+      deleteWarehouse(id);
+    });
+    if (deleted.length) showToast(`Deleted ${deleted.length} warehouse(s).`);
+    if (failed.length) showToast(`Could not delete ${failed.length}: ${firstError}`, 'error');
+    setSelected(failed);
     loadWarehouses();
   };
 
@@ -301,7 +288,7 @@ export default function WarehouseManager() {
 
         <div className="flex items-center gap-2.5 flex-wrap">
           <a
-            href="/admin/warehouses/all-products"
+            href="/logix-portal/warehouses/all-products"
             className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
           >
             <Package className="w-3.5 h-3.5" />
@@ -324,13 +311,13 @@ export default function WarehouseManager() {
       {/* Tabs / Sub-Navigation */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
         <a
-          href="/admin/warehouses"
+          href="/logix-portal/warehouses"
           className="px-4 py-2 rounded-xl text-xs font-bold bg-brand-50 text-brand-600 border border-brand-100 shadow-sm"
         >
           Warehouses Directory ({warehouses.length})
         </a>
         <a
-          href="/admin/warehouses/all-products"
+          href="/logix-portal/warehouses/all-products"
           className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
         >
           All Products Inventory

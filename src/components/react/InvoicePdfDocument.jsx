@@ -10,6 +10,10 @@ import {
   fetchPlatformSettingsApi,
   DEFAULT_PLATFORM_SETTINGS,
 } from '../../services/platformSettingsService.js';
+import { fetchPaymentSettingsApi } from '../../services/paymentSettingsService.js';
+import { formatIndianPhone } from '../../utils/phone.js';
+import { getPaymentFeeLabel } from '../../utils/paymentFee.js';
+import { getPlatformName } from '../../utils/brand.js';
 
 // Indian Numbering Format Amount in Words
 function numberToWords(num) {
@@ -399,10 +403,16 @@ const styles = StyleSheet.create({
   },
 });
 
-export default function InvoicePdfDocument({ invoiceData, platformSettings = null }) {
+export default function InvoicePdfDocument({ invoiceData, platformSettings = null, bankDetails = null }) {
   if (!invoiceData) return null;
 
   const platform = platformSettings || DEFAULT_PLATFORM_SETTINGS;
+  // Only admin-saved identifiers are printed; blank ones are left out
+  const companyIdLine = [
+    platform.gstin && `GSTIN: ${platform.gstin}`,
+    platform.panNumber && `PAN: ${platform.panNumber}`,
+    platform.companyEmail && `Email: ${platform.companyEmail}`,
+  ].filter(Boolean).join(' | ');
 
   const rawItems = invoiceData.items && invoiceData.items.length > 0 ? invoiceData.items : [
     {
@@ -445,7 +455,9 @@ export default function InvoicePdfDocument({ invoiceData, platformSettings = nul
   const totalGst = totalCgst + totalSgst;
   const discountAmount = parseFloat(invoiceData.discountAmount || 0);
   const shippingCharge = parseFloat(invoiceData.shippingCharge || 0);
-  const grandTotal = Math.max(0, totalTaxableValue + totalGst - discountAmount + shippingCharge);
+  // "Pay by Card" surcharge, charged on top of the goods total
+  const paymentFee = parseFloat(invoiceData.paymentFee || 0) || 0;
+  const grandTotal = Math.max(0, totalTaxableValue + totalGst - discountAmount + shippingCharge) + paymentFee;
 
   const invoiceNumber = invoiceData.invoiceNumber || `TLX-INV-${(invoiceData.id || '').replace(/\D/g, '').slice(-5) || '20261'}`;
   const invoiceDate = invoiceData.createdAt ? new Date(invoiceData.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '05 Sep 2026';
@@ -506,13 +518,9 @@ export default function InvoicePdfDocument({ invoiceData, platformSettings = nul
                 style={styles.logo}
               />
             ) : null}
-            <Text style={styles.companyName}>{platform.companyName || 'TradeLogix Solutions Private Limited'}</Text>
-            <Text style={styles.companyText}>
-              {platform.companyAddress || '804, Prime Corporate Park, Marol, Andheri East, Mumbai, Maharashtra - 400059'}
-            </Text>
-            <Text style={styles.companyText}>
-              GSTIN: {platform.gstin || '27AAACT9921M1ZT'} | PAN: {platform.panNumber || 'AAACT9921M'} | Email: {platform.companyEmail || 'accounts@tradelogix.in'}
-            </Text>
+            {platform.companyName ? <Text style={styles.companyName}>{platform.companyName}</Text> : null}
+            {platform.companyAddress ? <Text style={styles.companyText}>{platform.companyAddress}</Text> : null}
+            {companyIdLine ? <Text style={styles.companyText}>{companyIdLine}</Text> : null}
           </View>
 
           <View style={styles.metaCol}>
@@ -573,13 +581,15 @@ export default function InvoicePdfDocument({ invoiceData, platformSettings = nul
               {invoiceData.billingAddress?.pincode || invoiceData.shippingAddress?.pincode}
             </Text>
             <View style={styles.addressMetaBox}>
-              <Text style={styles.metaTextRow}>
-                <Text style={styles.metaLabelBold}>GSTIN / UIN: </Text>
-                {invoiceData.gstin || '27AABCT3518Q1ZK'} (Verified)
-              </Text>
+              {invoiceData.gstin ? (
+                <Text style={styles.metaTextRow}>
+                  <Text style={styles.metaLabelBold}>GSTIN / UIN: </Text>
+                  {invoiceData.gstin}
+                </Text>
+              ) : null}
               <Text style={styles.metaTextRow}>
                 <Text style={styles.metaLabelBold}>Contact: </Text>
-                {invoiceData.customerName} ({invoiceData.customerMobile || invoiceData.billingAddress?.phone || '919876543219'})
+                {invoiceData.customerName} ({formatIndianPhone(invoiceData.customerMobile || invoiceData.billingAddress?.phone)})
               </Text>
               <Text style={styles.metaTextRow}>
                 <Text style={styles.metaLabelBold}>Email: </Text>
@@ -605,7 +615,7 @@ export default function InvoicePdfDocument({ invoiceData, platformSettings = nul
             <View style={styles.addressMetaBox}>
               <Text style={styles.metaTextRow}>
                 <Text style={styles.metaLabelBold}>Assigned Logistics: </Text>
-                TradeLogix Express Cargo (Air/Surface)
+                {getPlatformName()} Express Cargo (Air/Surface)
               </Text>
               <Text style={styles.metaTextRow}>
                 <Text style={styles.metaLabelBold}>Warehouse Dock: </Text>
@@ -613,7 +623,7 @@ export default function InvoicePdfDocument({ invoiceData, platformSettings = nul
               </Text>
               <Text style={styles.metaTextRow}>
                 <Text style={styles.metaLabelBold}>Receiver Phone: </Text>
-                {invoiceData.shippingAddress?.phone || invoiceData.customerMobile || '919876543219'}
+                {formatIndianPhone(invoiceData.shippingAddress?.phone || invoiceData.customerMobile)}
               </Text>
             </View>
           </View>
@@ -660,26 +670,33 @@ export default function InvoicePdfDocument({ invoiceData, platformSettings = nul
             </View>
 
             {/* Remittance Box (Only for Offline Bank Transfer) */}
-            {isOfflineBankPayment ? (
+            {/* Bank details come from Admin → Payment Settings; hidden when no account is saved */}
+            {isOfflineBankPayment && bankDetails?.bankAccountNumber ? (
               <View style={styles.bankBox}>
                 <Text style={styles.bankTitle}>Electronic Bank Settlement (NEFT / RTGS / IMPS)</Text>
                 <View style={styles.bankGrid}>
-                  <View style={styles.bankGridItem}>
-                    <Text style={styles.bankLabel}>Bank Name:</Text>
-                    <Text style={styles.bankVal}>HDFC Bank Limited</Text>
-                  </View>
-                  <View style={styles.bankGridItem}>
-                    <Text style={styles.bankLabel}>Account Name:</Text>
-                    <Text style={styles.bankVal}>TradeLogix Solutions Pvt Ltd</Text>
-                  </View>
+                  {bankDetails.bankName ? (
+                    <View style={styles.bankGridItem}>
+                      <Text style={styles.bankLabel}>Bank Name:</Text>
+                      <Text style={styles.bankVal}>{bankDetails.bankName}</Text>
+                    </View>
+                  ) : null}
+                  {bankDetails.bankBeneficiaryName ? (
+                    <View style={styles.bankGridItem}>
+                      <Text style={styles.bankLabel}>Account Name:</Text>
+                      <Text style={styles.bankVal}>{bankDetails.bankBeneficiaryName}</Text>
+                    </View>
+                  ) : null}
                   <View style={styles.bankGridItem}>
                     <Text style={styles.bankLabel}>A/C Number:</Text>
-                    <Text style={styles.bankVal}>50200084920194</Text>
+                    <Text style={styles.bankVal}>{bankDetails.bankAccountNumber}</Text>
                   </View>
-                  <View style={styles.bankGridItem}>
-                    <Text style={styles.bankLabel}>IFSC Code:</Text>
-                    <Text style={styles.bankVal}>HDFC0000240</Text>
-                  </View>
+                  {bankDetails.bankIfscCode ? (
+                    <View style={styles.bankGridItem}>
+                      <Text style={styles.bankLabel}>IFSC Code:</Text>
+                      <Text style={styles.bankVal}>{bankDetails.bankIfscCode}</Text>
+                    </View>
+                  ) : null}
                 </View>
               </View>
             ) : null}
@@ -724,6 +741,12 @@ export default function InvoicePdfDocument({ invoiceData, platformSettings = nul
                 {shippingCharge > 0 ? formatINR(shippingCharge) : 'FREE DISPATCH'}
               </Text>
             </View>
+            {paymentFee > 0 ? (
+              <View style={styles.calcRow}>
+                <Text style={styles.calcLabel}>{getPaymentFeeLabel(invoiceData.paymentMethod)}</Text>
+                <Text style={styles.calcVal}>{formatINR(paymentFee)}</Text>
+              </View>
+            ) : null}
             <View style={styles.grandTotalRow}>
               <Text style={styles.grandTotalLabel}>Grand Total</Text>
               <Text style={styles.grandTotalVal}>{formatINR(grandTotal)}</Text>
@@ -735,7 +758,7 @@ export default function InvoicePdfDocument({ invoiceData, platformSettings = nul
         <View style={styles.termsSection}>
           <Text style={styles.termsTitle}>Terms & Conditions of Wholesale Sale</Text>
           <Text style={styles.termsText}>
-            1. Goods once sold are eligible for return under TradeLogix B2B RMA policy within 7 working days. 2. Delayed payments subject to 18% p.a. interest. 3. Disputes subject to Mumbai, Maharashtra jurisdiction. 4. Digitally certified tax invoice eligible for 100% GST Input Tax Credit (ITC).
+            1. Goods once sold are eligible for return under {getPlatformName()} B2B RMA policy within 7 working days. 2. Delayed payments subject to 18% p.a. interest. 3. Disputes subject to Mumbai, Maharashtra jurisdiction. 4. Digitally certified tax invoice eligible for 100% GST Input Tax Credit (ITC).
           </Text>
         </View>
       </Page>
@@ -757,8 +780,14 @@ export async function generateAndDownloadInvoicePdf(invoiceData, customPlatformS
         platform = DEFAULT_PLATFORM_SETTINGS;
       }
     }
+    let bankDetails = null;
+    try {
+      bankDetails = await fetchPaymentSettingsApi();
+    } catch (e) {
+      bankDetails = null;
+    }
     const { pdf } = await import('@react-pdf/renderer');
-    const blob = await pdf(<InvoicePdfDocument invoiceData={invoiceData} platformSettings={platform} />).toBlob();
+    const blob = await pdf(<InvoicePdfDocument invoiceData={invoiceData} platformSettings={platform} bankDetails={bankDetails} />).toBlob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
 import { confirmDialog } from '../../utils/dialogs.js';
-import { Trash2, Search, RefreshCw, FolderTree, ChevronRight, X, Pencil, Sparkles } from 'lucide-react';
+import { apiDelete, deleteEach } from '../../utils/apiDelete.js';
+import { Trash2, Search, RefreshCw, FolderTree, ChevronRight, X, Pencil, Sparkles, ChevronLeft, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { getCategories, saveCategory, deleteCategory, getMockProducts } from '../../utils/mockDb.js';
 import { userStore } from '../../store/authStore.js';
 import CategoryIconPicker from './CategoryIconPicker.jsx';
@@ -37,7 +38,7 @@ export default function CategoryManager() {
   const load = useCallback(async () => {
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/categories`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/categories`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (res.ok) {
@@ -97,7 +98,7 @@ export default function CategoryManager() {
 
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/categories`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/categories`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -157,7 +158,7 @@ export default function CategoryManager() {
 
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/categories/${editModal.id}`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/categories/${editModal.id}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -189,13 +190,11 @@ export default function CategoryManager() {
     if (!ok) return;
 
     try {
-      const token = getAuthToken();
-      await fetch(`${API_URL}/api/admin/categories/${catId}`, {
-        method: 'DELETE',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-    } catch {
-      // local fallback
+      await apiDelete(`${API_URL}/api/logix-portal/categories/${catId}`, getAuthToken());
+    } catch (err) {
+      toast.error(err.message);
+      load();
+      return;
     }
     deleteCategory(catId);
     setSelected(prev => prev.filter(id => id !== catId));
@@ -214,20 +213,13 @@ export default function CategoryManager() {
     });
     if (!ok) return;
 
-    for (const id of selected) {
-      try {
-        const token = getAuthToken();
-        await fetch(`${API_URL}/api/admin/categories/${id}`, {
-          method: 'DELETE',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-      } catch {
-        // fallback
-      }
+    const { deleted, failed, firstError } = await deleteEach(selected, async (id) => {
+      await apiDelete(`${API_URL}/api/logix-portal/categories/${id}`, getAuthToken());
       deleteCategory(id);
-    }
-    toast.success(`Deleted ${selected.length} categories.`);
-    setSelected([]);
+    });
+    if (deleted.length) toast.success(`Deleted ${deleted.length} categories.`);
+    if (failed.length) toast.error(`Could not delete ${failed.length}: ${firstError}`);
+    setSelected(failed);
     load();
   };
 
@@ -236,6 +228,17 @@ export default function CategoryManager() {
     c.name.toLowerCase().includes(search.toLowerCase()) ||
     (c.slug || '').toLowerCase().includes(search.toLowerCase())
   );
+
+  // Pagination States
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const paginatedCategories = filtered.slice((page - 1) * pageSize, page * pageSize);
 
   const toggleSelect = (id) =>
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
@@ -389,7 +392,7 @@ export default function CategoryManager() {
                     <td colSpan={6} className="px-4 py-12 text-center text-slate-400 text-xs">No categories found.</td>
                   </tr>
                 ) : (
-                  filtered.map((cat) => {
+                  paginatedCategories.map((cat) => {
                     const parentName = getParentName(cat.parentId);
                     const count = countForCat(cat);
                     const isChecked = selected.includes(cat.id);
@@ -469,6 +472,76 @@ export default function CategoryManager() {
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Pagination Toolbar */}
+          <div className="p-4 border-t border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-medium">
+              <div>
+                Showing{' '}
+                <span className="font-bold text-slate-900">
+                  {filtered.length === 0 ? 0 : (page - 1) * pageSize + 1}
+                </span>{' '}
+                to{' '}
+                <span className="font-bold text-slate-900">
+                  {Math.min(page * pageSize, filtered.length)}
+                </span>{' '}
+                of <span className="font-bold text-slate-900">{filtered.length}</span> categories
+              </div>
+              <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
+                <span className="text-[11px] text-slate-400">Rows:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer focus:outline-none focus:border-brand-500"
+                >
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setPage(1)}
+                disabled={page <= 1}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="First Page"
+              >
+                <ChevronsLeft className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="Previous Page"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="text-xs font-semibold text-slate-700 px-2 select-none">
+                Page {page} of {totalPages}
+              </div>
+              <button
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page >= totalPages}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="Next Page"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setPage(totalPages)}
+                disabled={page >= totalPages}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="Last Page"
+              >
+                <ChevronsRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -1,13 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useStore } from '@nanostores/react';
 import { userStore } from '../../store/authStore.js';
+import QuantityInput from './QuantityInput.jsx';
 import { addToCart, cartItems, cartItemCount, toggleCart, getAvailableStock } from '../../store/cartStore.js';
 import ProductCard from './ProductCard.jsx';
+import ShareModal from './ShareModal.jsx';
 import Image from './common/Image.jsx';
 import { formatPrice } from '../../utils/formatters.js';
 import {
   ShoppingCart, Check, Plus, Minus, ShieldCheck,
-  Truck, ArrowRight, Package, Warehouse, Layers, Tag, RotateCcw, Sliders
+  Truck, ArrowRight, Package, Warehouse, Layers, Tag, RotateCcw, Sliders, Share2
 } from 'lucide-react';
 
 const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
@@ -16,7 +18,13 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
   const user = useStore(userStore);
   const cart = useStore(cartItems);
   const totalCartCount = useStore(cartItemCount);
-  const isLoggedIn = user?.isLoggedIn;
+  // Session & cart live in localStorage, which the server can't see: render the signed-out/empty-cart
+  // view until hydration completes so the first client render matches the server HTML
+  const [hydrated, setHydrated] = useState(false);
+  // Signed-in fetch finished but the API still withheld the price (e.g. session could not be refreshed)
+  const [priceUnavailable, setPriceUnavailable] = useState(false);
+  useEffect(() => { setHydrated(true); }, []);
+  const isLoggedIn = hydrated && user?.isLoggedIn;
 
   const [product, setProduct] = useState(() => {
     if (initialData) {
@@ -45,6 +53,12 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
   const [added, setAdded] = useState(false);
   const [isLoading, setIsLoading] = useState(!initialData);
   const [error, setError] = useState(null);
+  const [isShareOpen, setIsShareOpen] = useState(false);
+  const closeShare = useCallback(() => setIsShareOpen(false), []);
+  // Canonical product URL (drops query params like ?redirect or tracking tags)
+  const shareUrl = typeof window !== 'undefined' && (product?.slug || initialSlug)
+    ? `${window.location.origin}/shop/${product?.slug || initialSlug}`
+    : undefined;
 
   // Fetch live product details from backend API (with auth token for customer B2B tier pricing)
   useEffect(() => {
@@ -87,6 +101,7 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
         }
 
         if (isMounted) {
+          setPriceUnavailable(Boolean(token) && (mergedData.price === null || mergedData.price === undefined));
           setProduct(mergedData);
           setSelectedImage(prev => prev || mergedData.featuredImage || mergedData.image || (mergedData.images && mergedData.images[0]) || null);
         }
@@ -106,12 +121,15 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
 
   // Calculate available stock and units already in cart (must be before any early return)
   const maxStock = getAvailableStock(product);
-  const cartItem = cart.find((i) => String(i.id) === String(product?.id));
+  const cartItem = hydrated ? cart.find((i) => String(i.id) === String(product?.id)) : null;
   const inCartQty = cartItem ? cartItem.quantity : 0;
   const availableToAdd = Math.max(0, maxStock - inCartQty);
   const isOutOfStock = maxStock <= 0 || !product?.inStock;
   const isMaxInCart = inCartQty >= maxStock && maxStock > 0;
-  const canAddToCart = !isOutOfStock && !isMaxInCart && availableToAdd > 0;
+  // A real price is required: the API withholds prices until the session is valid, and a missing
+  // price must never reach the cart as 0
+  const hasPrice = product?.price !== null && product?.price !== undefined && Number(product.price) > 0;
+  const canAddToCart = hasPrice && !isOutOfStock && !isMaxInCart && availableToAdd > 0;
 
   // Auto-clamp quantity to availableToAdd if exceeded (hook called unconditionally)
   useEffect(() => {
@@ -225,11 +243,11 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
 
   // Calculate live volume pricing based on quantity using customer's assigned tiers
   const customerTiers = product.pricing?.tiers || product.tiers || [];
-  let currentUnitPrice = product.price || 0;
+  let currentUnitPrice = hasPrice ? Number(product.price) : null;
   if (customerTiers.length > 0) {
     const sortedTiers = [...customerTiers].sort((a, b) => Number(b.minQuantity) - Number(a.minQuantity));
     const matchedTier = sortedTiers.find((t) => Number(quantity) >= Number(t.minQuantity));
-    if (matchedTier) {
+    if (matchedTier && hasPrice) {
       currentUnitPrice = parseFloat(matchedTier.price);
     }
   }
@@ -239,7 +257,7 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
     const addQty = Math.min(quantity, availableToAdd);
     if (addQty <= 0) return;
 
-    addToCart({
+    const wasAdded = addToCart({
       ...product,
       stockCount: maxStock,
       inStock: maxStock > 0,
@@ -250,6 +268,7 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
       image: currentImage,
       category: product.category,
     }, addQty);
+    if (wasAdded === false) return;
     setAdded(true);
     setTimeout(() => setAdded(false), 2000);
   };
@@ -380,9 +399,26 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
               ))}
             </div>
 
-            <h1 className="font-display font-extrabold text-xl sm:text-2xl lg:text-3xl text-slate-900 tracking-tight leading-snug">
-              {product.name}
-            </h1>
+            <div className="flex items-start justify-between gap-3">
+              <h1 className="font-display font-extrabold text-xl sm:text-2xl lg:text-3xl text-slate-900 tracking-tight leading-snug">
+                {product.name}
+              </h1>
+              <button
+                type="button"
+                onClick={() => setIsShareOpen(true)}
+                aria-label="Share this product"
+                title="Share"
+                className="shrink-0 mt-0.5 w-9 h-9 sm:w-10 sm:h-10 rounded-full border border-slate-200 bg-white flex items-center justify-center text-slate-600 hover:text-brand-600 hover:border-brand-300 hover:bg-brand-50 shadow-sm transition-colors"
+              >
+                <Share2 className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+            </div>
+            <ShareModal
+              isOpen={isShareOpen}
+              onClose={closeShare}
+              url={shareUrl}
+              title={product.name}
+            />
 
             {/* Stock Status Line */}
             <div className="flex items-center gap-3 mt-2 text-xs text-slate-500 flex-wrap">
@@ -412,9 +448,15 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
                 <div className="glass-panel p-3.5 sm:p-5 rounded-2xl border border-slate-200/90 bg-white shadow-xs">
                   <div className="flex items-baseline justify-between gap-2 flex-wrap">
                     <div className="flex items-baseline gap-2 flex-wrap">
-                      <span className="font-display font-extrabold text-2xl sm:text-3xl text-slate-900">
-                        {formatPrice(currentUnitPrice)}
-                      </span>
+                      {hasPrice ? (
+                        <span className="font-display font-extrabold text-2xl sm:text-3xl text-slate-900">
+                          {formatPrice(currentUnitPrice)}
+                        </span>
+                      ) : priceUnavailable ? (
+                        <span className="text-sm font-semibold text-slate-500">Price unavailable — please refresh the page</span>
+                      ) : (
+                        <span className="inline-block h-8 w-36 rounded-lg bg-slate-100 animate-pulse" aria-busy="true" aria-label="Loading price" />
+                      )}
                       <span className="text-[11px] sm:text-xs text-slate-500 font-semibold uppercase tracking-wider">/ pc</span>
                       {product.originalPrice && product.originalPrice > currentUnitPrice && (
                         <>
@@ -427,12 +469,10 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
                         </>
                       )}
                     </div>
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-[10px] sm:text-xs font-medium text-slate-600">
-                      Excl. GST
-                    </span>
+
                   </div>
 
-                  {quantity > 1 && (
+                  {quantity > 1 && hasPrice && (
                     <div className="text-xs font-semibold text-brand-600 mt-1.5 pt-1.5 border-t border-slate-100">
                       Subtotal for {quantity} units: <strong className="font-display text-sm text-brand-700">{formatPrice(currentUnitPrice * quantity)}</strong>
                     </div>
@@ -453,8 +493,8 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
                         type="button"
                         onClick={() => setQuantity(Math.min(1, Math.max(1, availableToAdd)))}
                         className={`p-2 sm:p-2.5 rounded-xl border text-center transition-all ${quantity < (customerTiers[0]?.minQuantity || 999)
-                            ? 'bg-brand-50 border-brand-300 ring-2 ring-brand-500/20'
-                            : 'bg-white border-slate-200 hover:bg-slate-50'
+                          ? 'bg-brand-50 border-brand-300 ring-2 ring-brand-500/20'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
                           }`}
                       >
                         <div className="text-[10px] text-slate-500 font-medium">1+ Units</div>
@@ -474,10 +514,10 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
                               }
                             }}
                             className={`p-2 sm:p-2.5 rounded-xl border text-center transition-all ${exceedsStock
-                                ? 'opacity-40 bg-slate-100 border-slate-200 cursor-not-allowed'
-                                : isTierActive
-                                  ? 'bg-brand-50 border-brand-300 ring-2 ring-brand-500/20'
-                                  : 'bg-white border-slate-200 hover:bg-slate-50'
+                              ? 'opacity-40 bg-slate-100 border-slate-200 cursor-not-allowed'
+                              : isTierActive
+                                ? 'bg-brand-50 border-brand-300 ring-2 ring-brand-500/20'
+                                : 'bg-white border-slate-200 hover:bg-slate-50'
                               }`}
                             title={exceedsStock ? `Required ${tier.minQuantity} units exceeds total available stock (${maxStock})` : ''}
                           >
@@ -507,9 +547,14 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
                         >
                           <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                         </button>
-                        <span className="w-8 sm:w-12 text-center font-display font-bold text-xs sm:text-sm text-slate-900">
-                          {availableToAdd <= 0 ? 0 : quantity}
-                        </span>
+                        <QuantityInput
+                          value={availableToAdd <= 0 ? 0 : quantity}
+                          max={availableToAdd}
+                          onCommit={setQuantity}
+                          disabled={availableToAdd <= 0}
+                          maxMessage={(n) => (inCartQty > 0 ? `Only ${n} more can be added (${inCartQty} already in cart).` : `Only ${n} available in stock.`)}
+                          className="w-8 sm:w-12 py-1 font-display font-bold text-xs sm:text-sm text-slate-900"
+                        />
                         <button
                           type="button"
                           onClick={() => setQuantity(Math.min(availableToAdd, quantity + 1))}
@@ -582,9 +627,14 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
                               >
                                 <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                               </button>
-                              <span className="w-8 sm:w-10 text-center font-display font-bold text-xs sm:text-sm text-slate-900">
-                                {quantity}
-                              </span>
+                              <QuantityInput
+                          value={availableToAdd <= 0 ? 0 : quantity}
+                          max={availableToAdd}
+                          onCommit={setQuantity}
+                          disabled={availableToAdd <= 0}
+                          maxMessage={(n) => (inCartQty > 0 ? `Only ${n} more can be added (${inCartQty} already in cart).` : `Only ${n} available in stock.`)}
+                          className="w-8 sm:w-10 py-1 font-display font-bold text-xs sm:text-sm text-slate-900"
+                        />
                               <button
                                 type="button"
                                 onClick={() => setQuantity(Math.min(availableToAdd, quantity + 1))}
@@ -645,7 +695,7 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
                   </p>
                 </div>
                 <a
-                  href={typeof window !== 'undefined' ? `/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}` : (product.slug ? `/login?redirect=${encodeURIComponent(`/shop/${product.slug}`)}` : '/login')}
+                  href={hydrated && typeof window !== 'undefined' ? `/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}` : (product.slug ? `/login?redirect=${encodeURIComponent(`/shop/${product.slug}`)}` : '/login')}
                   className="w-full py-3 sm:py-3.5 px-5 sm:px-6 rounded-xl sm:rounded-2xl bg-brand-600 hover:bg-brand-500 text-white font-display font-semibold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-md text-center"
                 >
                   Sign In to View Price & Purchase
@@ -654,62 +704,44 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
             )}
           </div>
 
-          {/* B2B Enterprise Assurance Badges */}
-          <div className="grid grid-cols-3 gap-2 py-2.5 px-3 rounded-2xl bg-slate-50 border border-slate-200/70 text-center">
-            <div className="flex flex-col items-center justify-center p-1">
-              <Truck className="w-4 h-4 text-brand-600 mb-1" />
-              <span className="text-[10px] sm:text-[11px] font-bold text-slate-800">Pan-India</span>
-              <span className="text-[9px] text-slate-500">Fast Dispatch</span>
-            </div>
-            <div className="flex flex-col items-center justify-center p-1 border-x border-slate-200/80">
-              <Tag className="w-4 h-4 text-brand-600 mb-1" />
-              <span className="text-[10px] sm:text-[11px] font-bold text-slate-800">GST Invoice</span>
-              <span className="text-[9px] text-slate-500">Input Tax Credit</span>
-            </div>
-            <div className="flex flex-col items-center justify-center p-1">
-              <ShieldCheck className="w-4 h-4 text-brand-600 mb-1" />
-              <span className="text-[10px] sm:text-[11px] font-bold text-slate-800">100% Genuine</span>
-              <span className="text-[9px] text-slate-500">OEM Warranty</span>
-            </div>
-          </div>
 
-          {/* Product Description (Moved here below Buy Box for best mobile UX) */}
-          <div className="pt-2 border-t border-slate-200 space-y-2">
-            <h3 className="font-display font-bold text-sm sm:text-base text-slate-900">
-              Product Overview
-            </h3>
-            {product.description ? (
-              <div
-                className="prose prose-slate max-w-none text-slate-600 text-xs sm:text-sm leading-relaxed space-y-2 [&>ul]:list-disc [&>ul]:pl-5 [&>ol]:list-decimal [&>ol]:pl-5 [&>p]:mb-1.5 [&>strong]:text-slate-900 [&>strong]:font-bold [&>h1]:text-base [&>h2]:text-sm [&>h3]:text-xs [&>h1]:font-bold [&>h2]:font-bold [&>h3]:font-bold"
-                dangerouslySetInnerHTML={{ __html: product.description }}
-              />
-            ) : (
-              <p className="text-slate-600 text-xs sm:text-sm leading-relaxed">
-                Enterprise-grade hardware designed for maximum reliability and high-throughput workflows.
-              </p>
-            )}
-
-            {/* Product Tags list below overview */}
-            {resolvedTags.length > 0 && (
-              <div className="pt-2 flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-bold text-slate-500 flex items-center gap-1">
-                  <Tag className="w-3 h-3 text-brand-600" />
-                  Tags:
-                </span>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {resolvedTags.map((t, idx) => (
-                    <a
-                      key={idx}
-                      href={`/shop?tag=${encodeURIComponent(t)}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-brand-50 hover:text-brand-700 hover:border-brand-200 border border-slate-200 text-slate-700 text-xs font-medium transition-all"
-                    >
-                      #{t}
-                    </a>
-                  ))}
+          {/* Product Description & Tags Container (Only shows if either description or tags exist) */}
+          {(product.description || (resolvedTags && resolvedTags.length > 0)) && (
+            <div className="pt-2 border-t border-slate-200 space-y-2">
+              {product.description && (
+                <div className="space-y-3">
+                  <h3 className="font-display font-bold text-sm sm:text-base text-slate-900">
+                    Product Overview
+                  </h3>
+                  <div
+                    className="prose prose-slate max-w-none text-slate-600 text-xs sm:text-sm leading-relaxed space-y-2 [&>ul]:list-disc [&>ul]:pl-5 [&>ol]:list-decimal [&>ol]:pl-5 [&>p]:mb-1.5 [&>strong]:text-slate-900 [&>strong]:font-bold [&>h1]:text-base [&>h2]:text-sm [&>h3]:text-xs [&>h1]:font-bold [&>h2]:font-bold [&>h3]:font-bold"
+                    dangerouslySetInnerHTML={{ __html: product.description }}
+                  />
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+
+              {/* Product Tags list below overview */}
+              {resolvedTags.length > 0 && (
+                <div className="pt-2 flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-bold text-slate-500 flex items-center gap-1">
+                    <Tag className="w-3 h-3 text-brand-600" />
+                    Tags:
+                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {resolvedTags.map((t, idx) => (
+                      <a
+                        key={idx}
+                        href={`/shop?tag=${encodeURIComponent(t)}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-brand-50 hover:text-brand-700 hover:border-brand-200 border border-slate-200 text-slate-700 text-xs font-medium transition-all"
+                      >
+                        #{t}
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Technical Specifications */}
           {(product.sku || product.productWeight || product.countryOfOrigin || product.hsCode || customSpecs.length > 0) && (
@@ -803,7 +835,7 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
             </a>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-2.5 sm:gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
             {relatedList.map((rel, idx) => (
               <ProductCard key={rel.id || rel.slug || idx} product={rel} />
             ))}
@@ -812,15 +844,30 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
       )}
 
       {/* ─── Sticky Mobile Purchase Bar (Docked at bottom on phone screens) ──── */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-3.5 py-2.5 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] flex items-center justify-between gap-3">
+      <div className="lg:hidden fixed bottom-16 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-3.5 py-2.5 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="text-[10px] text-slate-500 font-medium truncate">{product.name}</div>
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-display font-extrabold text-base text-slate-900">
-              {formatPrice(currentUnitPrice)}
-            </span>
-            <span className="text-[9px] text-slate-500 uppercase">/ unit</span>
-          </div>
+
+          {/* Conditional check: Show price if logged in, else show login prompt */}
+          {isLoggedIn ? (
+            <div className="flex items-baseline gap-1.5">
+              {hasPrice ? (
+                <span className="font-display font-extrabold text-base text-slate-900">
+                  {formatPrice(currentUnitPrice)}
+                </span>
+              ) : (
+                <span className="inline-block h-4 w-20 rounded bg-slate-100 animate-pulse" aria-busy="true" />
+              )}
+              <span className="text-[9px] text-slate-500 uppercase">/ unit</span>
+            </div>
+          ) : (
+            <a
+              href={hydrated && typeof window !== 'undefined' ? `/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}` : '/login'}
+              className="text-xs font-bold text-brand-600 hover:underline inline-block mt-0.5"
+            >
+              Sign in to view price
+            </a>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -851,7 +898,7 @@ export default function ProductDetailView({ initialSlug, initialData = null }) {
             )
           ) : (
             <a
-              href={typeof window !== 'undefined' ? `/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}` : '/login'}
+              href={hydrated && typeof window !== 'undefined' ? `/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}` : '/login'}
               className="py-2 px-3.5 rounded-xl bg-brand-600 text-white font-semibold text-xs shadow-sm"
             >
               Sign In

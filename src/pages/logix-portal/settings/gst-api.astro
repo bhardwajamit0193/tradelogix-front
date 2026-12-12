@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import AdminSettingsView from '../../../components/react/AdminSettingsView.jsx';
+---
+
+<AdminLayout
+  title="GST Search API | TradeLogix Studio"
+  headerTitle="GST Search API"
+  headerSubtitle="Credentials for looking up GSTIN details when customers register"
+>
+  <AdminSettingsView client:load initialSection="gst-api" />
+</AdminLayout>

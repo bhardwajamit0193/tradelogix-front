@@ -24,8 +24,7 @@ export const DEFAULT_TTL = 30 * 1000; // 30 seconds
 const LONG_TTL_ENDPOINTS = [
   '/api/all-categories',
   '/api/settings/footer',
-  '/api/admin/settings/footer',
-  '/api/admin/settings/platform',
+  '/api/settings/platform',
   '/api/pages',
 ];
 
@@ -62,6 +61,17 @@ function buildCacheKey(url, options = {}) {
   }
 
   return `${method}:${urlStr}${authSuffix}`;
+}
+
+/**
+ * True for answers that are safe to buffer as text (JSON, HTML, plain text, XML). Downloads and binary
+ * files (ZIP, PDF, images) are not: res.text() would replace their bytes and corrupt them.
+ */
+function isTextResponse(res) {
+  const type = (res.headers && res.headers.get('content-type')) || '';
+  const disposition = (res.headers && res.headers.get('content-disposition')) || '';
+  if (/attachment/i.test(disposition)) return false;
+  return !type || /json|^text\/|javascript|xml/i.test(type);
 }
 
 /**
@@ -106,6 +116,7 @@ export async function smartFetch(url, options = {}, ttlMs) {
   // 4. Coalesce onto existing in-flight request if one is currently active
   if (inFlightMap.has(cacheKey)) {
     const snapshot = await inFlightMap.get(cacheKey);
+    if (snapshot.raw) return snapshot.raw.clone();
     return new Response(snapshot.bodyText, {
       status: snapshot.status,
       statusText: snapshot.statusText,
@@ -116,7 +127,10 @@ export async function smartFetch(url, options = {}, ttlMs) {
   // 5. Initiate physical network request
   const requestPromise = (async () => {
     const res = await nativeFetch(url, options);
-    
+
+    // Files (ZIP, PDF, images…) pass through untouched and uncached: reading them as text corrupts them
+    if (!isTextResponse(res)) return { raw: res };
+
     // Read and buffer response text so it can be re-served to multiple callers
     const bodyText = await res.text();
     const headersObj = {};
@@ -146,6 +160,7 @@ export async function smartFetch(url, options = {}, ttlMs) {
 
   try {
     const snapshot = await requestPromise;
+    if (snapshot.raw) return snapshot.raw.clone();
     return new Response(snapshot.bodyText, {
       status: snapshot.status,
       statusText: snapshot.statusText,

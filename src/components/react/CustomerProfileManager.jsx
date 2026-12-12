@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { useStore } from '@nanostores/react';
 import { userStore } from '../../store/authStore.js';
 import { fetchCustomerProfileApi, updateCustomerProfileApi } from '../../services/customerService.js';
+import { toIndianDigits } from '../../utils/phone.js';
 import {
   Building,
   User,
@@ -70,7 +71,7 @@ export default function CustomerProfileManager() {
       }
     } catch (e) {
       console.error('Profile update error', e);
-      toast.success('Saved changes locally.');
+      toast.error(e.message || 'Could not save your profile. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -160,7 +161,7 @@ export default function CustomerProfileManager() {
               <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-semibold">+91</span>
               <input
                 type="tel"
-                value={profile.mobileNumber}
+                value={toIndianDigits(profile.mobileNumber)}
                 disabled={true}
                 readOnly={true}
                 placeholder="98201 44521"
@@ -204,6 +205,7 @@ export default function CustomerProfileManager() {
               type="text"
               value={profile.panNumber}
               onChange={(e) => setProfile({ ...profile, panNumber: e.target.value.toUpperCase() })}
+              maxLength={10}
               placeholder="AABCT3518Q"
               className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-brand-500 outline-none transition-all font-mono font-medium text-slate-900 uppercase"
             />

@@ -16,8 +16,9 @@ export const DEFAULT_HOME_SECTIONS = {
     title: 'Latest Hardware Releases',
     subtitle: 'Freshly added OEM models ready for pallet allocation and immediate dispatch.',
     viewAllLink: '/shop?sort=newest',
+    viewAllText: 'View All Latest',
     limit: 4,
-    mode: 'automatic', // 'automatic' | 'category' | 'manual'
+    mode: 'automatic', // 'automatic' | 'manual'
     selectedCategoryIds: [],
     selectedProductIds: [],
   },
@@ -27,8 +28,9 @@ export const DEFAULT_HOME_SECTIONS = {
     title: 'Featured OEM Hardware',
     subtitle: 'High-demand displays, mechanical keyboards, and precision audio units with volume discount tiering.',
     viewAllLink: '/shop',
+    viewAllText: 'View All Featured',
     limit: 4,
-    mode: 'automatic', // 'automatic' | 'category' | 'manual'
+    mode: 'automatic', // 'automatic' | 'manual'
     selectedCategoryIds: [],
     selectedProductIds: [],
   },
@@ -55,6 +57,7 @@ export const DEFAULT_HOME_SECTIONS = {
     title: 'Top Selling Wholesale Hardware',
     subtitle: 'Highest-rated devices chosen by certified corporate buyers and retail chains across India.',
     viewAllLink: '/shop?sort=rating',
+    viewAllText: 'View All Top Sellers',
     limit: 4,
     mode: 'automatic', // 'automatic' | 'manual'
     autoCriteria: 'sales', // 'sales' | 'rating'
@@ -67,6 +70,7 @@ export const DEFAULT_HOME_SECTIONS = {
     title: 'Trending Gear & Pro Equipment',
     subtitle: 'High velocity trending peripherals, esports mice, and spatial audio studio gear.',
     viewAllLink: '/shop',
+    viewAllText: 'View All Trending',
     limit: 4,
     mode: 'automatic', // 'automatic' | 'manual'
     autoCriteria: 'search_velocity', // 'search_velocity' | 'trending'
@@ -227,6 +231,8 @@ export const DEFAULT_ABOUT_SECTIONS = {
     enabled: true,
     title: 'Corporate Identification',
     subtitle: 'Operating under the Ministry of Corporate Affairs, Government of India. In full compliance with IT Act & GST Act regulations.',
+    gstinNote: 'Active & Verified',
+    panNote: 'Income Tax Department',
   },
   ctaBanner: {
     enabled: true,
@@ -293,6 +299,7 @@ export const DEFAULT_CONTACT_SECTIONS = {
       phone: '+91 98201 45892',
       timing: 'Mon - Sat: 9:30 AM - 6:30 PM IST',
       whatsapp: '919820145892',
+      actionLabel: 'Email Sales Desk',
     },
     onboarding: {
       title: 'B2B Onboarding & GST Verification',
@@ -302,6 +309,7 @@ export const DEFAULT_CONTACT_SECTIONS = {
       phone: '+91 98201 45892',
       timing: 'Mon - Sat: 9:30 AM - 6:30 PM IST',
       whatsapp: '919820145892',
+      actionLabel: 'Contact Onboarding',
     },
     accounts: {
       title: 'Billing, Invoicing & GST Credit',
@@ -310,6 +318,7 @@ export const DEFAULT_CONTACT_SECTIONS = {
       email: 'accounts@tradelogix.in',
       phone: '+91 98201 45892',
       timing: 'Mon - Fri: 10:00 AM - 6:00 PM IST',
+      actionLabel: 'Email Accounts Desk',
     },
     logistics: {
       title: 'Logistics & Dispatch Operations',
@@ -318,6 +327,7 @@ export const DEFAULT_CONTACT_SECTIONS = {
       email: 'support@tradelogix.in',
       phone: '+91 98201 45892',
       timing: 'Mon - Sat: 8:30 AM - 8:00 PM IST',
+      actionLabel: 'Track Shipment Desk',
     },
   },
   faqs: {
@@ -375,6 +385,70 @@ export function parseContactSections(content) {
     // Return standard defaults if not JSON
   }
   return DEFAULT_CONTACT_SECTIONS;
+}
+
+// ─── Policy Pages (Privacy, Terms, Refund, Shipping) ──────────────────────────
+// A policy page's content is either plain HTML (older saves) or JSON with layout "policy" holding the
+// editable header/sidebar text plus the HTML body. These defaults apply until an admin saves the page.
+
+export const POLICY_PAGE_SLUGS = ['privacy-policy', 'terms-of-sale', 'refund-policy', 'shipping-policy'];
+
+export const POLICY_PAGE_DEFAULTS = {
+  'privacy-policy': {
+    badge: 'Data Security & Legal Policy',
+    subtitle: 'Governed under IT Act 2000 & Digital Data Protection Standards',
+    navHeading: 'Corporate Legal Policies',
+    accent: 'brand',
+  },
+  'terms-of-sale': {
+    badge: 'Commercial Agreement & Governance',
+    subtitle: 'Governed under the laws of the Republic of India',
+    navHeading: 'Corporate Legal Policies',
+    accent: 'brand',
+  },
+  'refund-policy': {
+    badge: 'Returns, DOA & Settlement Governance',
+    subtitle: 'Commercial B2B Buyer Settlement Guidelines',
+    navHeading: 'Corporate Legal Policies',
+    accent: 'amber',
+  },
+  'shipping-policy': {
+    badge: 'B2B Logistics, Freight & Dock Dispatches',
+    subtitle: 'National Commercial Freight SLA & Dispatch Protocols',
+    navHeading: 'Corporate Legal Policies',
+    accent: 'emerald',
+  },
+};
+
+/** Reads a policy page's content: { html, badge, subtitle, navHeading } (works with plain-HTML content too) */
+export function parsePolicyContent(content, slug) {
+  const defaults = POLICY_PAGE_DEFAULTS[slug] || { badge: '', subtitle: '', navHeading: 'Corporate Legal Policies' };
+  let data = null;
+  if (content && typeof content === 'object') {
+    data = content;
+  } else if (typeof content === 'string' && content.trim().startsWith('{')) {
+    try {
+      data = JSON.parse(content);
+    } catch (e) {
+      data = null;
+    }
+  }
+  if (!data || data.layout !== 'policy') {
+    // Older saves: the whole content is the HTML body, header/sidebar use the defaults
+    return { html: typeof content === 'string' ? content : '', badge: defaults.badge, subtitle: defaults.subtitle, navHeading: defaults.navHeading };
+  }
+  // Saved by the editor: empty fields stay empty (and are hidden on the page)
+  return {
+    html: data.html || '',
+    badge: data.badge ?? defaults.badge,
+    subtitle: data.subtitle ?? defaults.subtitle,
+    navHeading: data.navHeading ?? defaults.navHeading,
+  };
+}
+
+/** Builds the stored content for a policy page */
+export function serializePolicyContent({ html, badge, subtitle, navHeading }) {
+  return JSON.stringify({ layout: 'policy', badge: badge || '', subtitle: subtitle || '', navHeading: navHeading || '', html: html || '' });
 }
 
 export const DEFAULT_PAGES = [
@@ -664,7 +738,7 @@ export async function fetchPageBySlugApi(slug) {
 
 export async function fetchAdminPagesApi() {
   try {
-    const res = await fetch(`${API_URL}/api/admin/pages`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/pages`, {
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
     });
@@ -680,7 +754,7 @@ export async function fetchAdminPagesApi() {
 
 export async function fetchAdminPageByIdApi(id) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/pages/${id}`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/pages/${id}`, {
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
     });
@@ -701,7 +775,7 @@ export async function fetchAdminPageByIdApi(id) {
 }
 
 export async function createAdminPageApi(pageData) {
-  const res = await fetch(`${API_URL}/api/admin/pages`, {
+  const res = await fetch(`${API_URL}/api/logix-portal/pages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(pageData),
@@ -714,7 +788,7 @@ export async function createAdminPageApi(pageData) {
 }
 
 export async function updateAdminPageApi(id, pageData) {
-  const res = await fetch(`${API_URL}/api/admin/pages/${id}`, {
+  const res = await fetch(`${API_URL}/api/logix-portal/pages/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(pageData),
@@ -727,7 +801,7 @@ export async function updateAdminPageApi(id, pageData) {
 }
 
 export async function deleteAdminPageApi(id) {
-  const res = await fetch(`${API_URL}/api/admin/pages/${id}`, {
+  const res = await fetch(`${API_URL}/api/logix-portal/pages/${id}`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
   });
@@ -739,7 +813,7 @@ export async function deleteAdminPageApi(id) {
 }
 
 export async function reorderAdminPagesApi(items) {
-  const res = await fetch(`${API_URL}/api/admin/pages/reorder`, {
+  const res = await fetch(`${API_URL}/api/logix-portal/pages/reorder`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items }),

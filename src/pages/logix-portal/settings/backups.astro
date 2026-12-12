@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import BackupsManager from '../../../components/react/BackupsManager.jsx';
+---
+
+<AdminLayout
+  title="Backups | TradeLogix Studio"
+  headerTitle="Backups"
+  headerSubtitle="Daily backups of the database and all uploaded files, saved to Google Drive or this server"
+>
+  <BackupsManager client:load />
+</AdminLayout>

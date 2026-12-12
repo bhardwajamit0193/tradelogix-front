@@ -1,0 +1,13 @@
+---
+import ShopLayout from '../../layouts/ShopLayout.astro';
+import CartLinkRedeem from '../../components/react/CartLinkRedeem.jsx';
+
+// Cart link from the seller: /c/<code>
+const code = String(Astro.params.code || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 16);
+---
+
+<ShopLayout title="Your cart link | TradeLogix Storefront">
+  <div class="px-4 sm:px-6 lg:px-8 py-16">
+    <CartLinkRedeem code={code} client:load />
+  </div>
+</ShopLayout>

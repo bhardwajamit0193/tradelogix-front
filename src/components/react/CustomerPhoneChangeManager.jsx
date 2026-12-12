@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { useStore } from '@nanostores/react';
-import { userStore } from '../../store/authStore.js';
+import { userStore, OTP_LENGTH } from '../../store/authStore.js';
 import PhoneInputField from './PhoneInputField.jsx';
+import { isValidIndianMobile, toIndianDigits } from '../../utils/phone.js';
 import {
   fetchCustomerProfileApi,
   sendPhoneChangeOtpApi,
@@ -94,8 +95,8 @@ export default function CustomerPhoneChangeManager() {
     e?.preventDefault();
     setError(null);
 
-    const clean = (newPhone || '').replace(/\D/g, '').slice(-10);
-    if (clean.length < 10) {
+    const clean = toIndianDigits(newPhone);
+    if (!isValidIndianMobile(clean)) {
       setError('Please enter a valid 10-digit mobile number');
       toast.error('Please enter a valid 10-digit mobile number');
       return;
@@ -110,7 +111,7 @@ export default function CustomerPhoneChangeManager() {
 
     setLoading(true);
     try {
-      const res = await sendPhoneChangeOtpApi(user?.accessToken, clean);
+      const res = await sendPhoneChangeOtpApi(clean);
       if (res?.otpCode) {
         setMockCode(res.otpCode);
       }
@@ -131,9 +132,9 @@ export default function CustomerPhoneChangeManager() {
     e?.preventDefault();
     setError(null);
 
-    if (!otpCode || otpCode.length !== 6) {
-      setError('Please enter the 6-digit verification code');
-      toast.error('Please enter the 6-digit verification code');
+    if (!otpCode || otpCode.length !== OTP_LENGTH) {
+      setError(`Please enter the ${OTP_LENGTH}-digit verification code`);
+      toast.error(`Please enter the ${OTP_LENGTH}-digit verification code`);
       return;
     }
 
@@ -151,6 +152,12 @@ export default function CustomerPhoneChangeManager() {
       const msg = err?.message || 'Invalid or expired OTP code';
       setError(msg);
       toast.error(msg);
+      if (err?.errorCode === 'OTP_EXPIRED') {
+        // Code is dead (expired or too many wrong attempts): allow an immediate resend
+        setOtpCode('');
+        setOtpExpirySeconds(0);
+        setResendTimer(0);
+      }
     } finally {
       setLoading(false);
     }
@@ -229,7 +236,6 @@ export default function CustomerPhoneChangeManager() {
             <div className="space-y-2">
               <label className="text-xs font-bold text-slate-700">New Mobile Number *</label>
               <PhoneInputField
-                country={'in'}
                 value={newPhone}
                 onChange={(phone) => setNewPhone(phone)}
                 inputClass="!w-full !h-12 !text-sm !bg-slate-50 !rounded-xl !border-slate-200 font-bold !text-slate-900"
@@ -237,7 +243,7 @@ export default function CustomerPhoneChangeManager() {
                 containerClass="!w-full shadow-sm"
               />
               <p className="text-[11px] text-slate-400">
-                A 6-digit one-time password (OTP) will be sent to this number for ownership verification.
+                A {OTP_LENGTH}-digit one-time password (OTP) will be sent to this number for ownership verification.
               </p>
             </div>
 
@@ -274,7 +280,7 @@ export default function CustomerPhoneChangeManager() {
                 </div>
               </div>
               <p className="text-[11px] text-brand-700">
-                We sent a 6-digit verification code to <strong className="font-mono">{formatDisplayPhone(newPhone)}</strong>
+                We sent a {OTP_LENGTH}-digit verification code to <strong className="font-mono">{formatDisplayPhone(newPhone)}</strong>
               </p>
               {mockCode && (
                 <div className="mt-2 pt-2 border-t border-brand-200/60 flex items-center justify-between text-[11px]">
@@ -294,14 +300,14 @@ export default function CustomerPhoneChangeManager() {
             )}
 
             <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-700">Enter 6-Digit OTP *</label>
+              <label className="text-xs font-bold text-slate-700">Enter {OTP_LENGTH}-Digit OTP *</label>
               <input
                 type="text"
-                maxLength={6}
+                maxLength={OTP_LENGTH}
                 disabled={otpExpirySeconds <= 0}
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                placeholder="123456"
+                placeholder={"0".repeat(OTP_LENGTH)}
                 className="w-full text-center tracking-[0.5em] font-mono text-xl py-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-brand-500 outline-none transition-all font-bold text-slate-900 disabled:opacity-50"
                 required
               />
@@ -332,7 +338,7 @@ export default function CustomerPhoneChangeManager() {
 
                 <button
                   type="submit"
-                  disabled={loading || otpCode.length !== 6 || otpExpirySeconds <= 0}
+                  disabled={loading || otpCode.length !== OTP_LENGTH || otpExpirySeconds <= 0}
                   className="px-6 py-2.5 rounded-xl gradient-brand text-white font-bold text-xs shadow hover:opacity-90 transition-all flex items-center gap-2 disabled:opacity-50"
                 >
                   {loading ? (

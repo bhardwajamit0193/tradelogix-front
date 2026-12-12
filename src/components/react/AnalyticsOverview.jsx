@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { fetchOrdersApi } from '../../services/orderService.js';
 import { getCustomersApi, userStore } from '../../store/authStore.js';
-import { formatPrice } from '../../utils/formatters.js';
+import { formatPrice, formatOrderDate } from '../../utils/formatters.js';
 import {
   DollarSign,
   ShoppingCart,
@@ -33,7 +33,7 @@ export default function AnalyticsOverview() {
 
       // 2. Fetch Real Live Customers Count
       try {
-        const custRes = await getCustomersApi({ limit: 1 });
+        const custRes = await getCustomersApi(null, { limit: 1 });
         if (custRes?.pagination?.total !== undefined) {
           setCustomersCount(custRes.pagination.total);
         } else if (Array.isArray(custRes)) {
@@ -225,7 +225,7 @@ export default function AnalyticsOverview() {
             <h3 className="font-display font-bold text-xl text-slate-900">Recent Customer Orders</h3>
             <p className="text-xs text-slate-500">Live incoming customer purchases awaiting fulfillment</p>
           </div>
-          <a href="/admin/orders" className="text-xs font-bold text-brand-600 hover:text-brand-700 flex items-center gap-1">
+          <a href="/logix-portal/orders" className="text-xs font-bold text-brand-600 hover:text-brand-700 flex items-center gap-1">
             Manage All Orders ({orders.length}) &rarr;
           </a>
         </div>
@@ -240,7 +240,7 @@ export default function AnalyticsOverview() {
             {recentOrders.map((ord) => (
               <a
                 key={ord.id}
-                href={`/admin/orders/${ord.id}`}
+                href={`/logix-portal/orders/${ord.id}`}
                 className="glass-panel p-5 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-white hover:border-brand-300 hover:shadow-md transition-all space-y-3 text-xs block group"
               >
                 <div className="flex items-center justify-between">
@@ -257,7 +257,7 @@ export default function AnalyticsOverview() {
                 </div>
                 <p className="font-bold text-slate-900 truncate text-sm">{ord.customerName || 'B2B Customer'}</p>
                 <div className="flex items-center justify-between text-slate-500 pt-2 border-t border-slate-200 text-[11px]">
-                  <span>{ord.date || 'Recent'}</span>
+                  <span>{formatOrderDate(ord)}</span>
                   <span className="font-display font-extrabold text-slate-900 text-sm">
                     {formatPrice(ord.totalAmount || ord.total || 0)}
                   </span>

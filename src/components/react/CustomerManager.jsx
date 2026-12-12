@@ -3,13 +3,16 @@ import { toast } from 'sonner';
 import { getCustomersApi, updateCustomerStatusApi, deleteCustomerApi, userStore } from '../../store/authStore.js';
 import { Search, Building2, User2, CheckCircle2, XCircle, AlertCircle, Calendar, MapPin, Filter, RotateCw, Edit2, Trash2, ChevronLeft, ChevronRight } from 'lucide-react';
 import { confirmDialog } from '../../utils/dialogs.js';
+import { formatIndianPhone } from '../../utils/phone.js';
 
 export default function CustomerManager() {
   const [customers, setCustomers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
-  
+  // Search runs as the admin types, 400ms after the last keystroke
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
   // Set default dropdown status filter based on URL query parameter if present
   const [statusFilter, setStatusFilter] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -66,7 +69,7 @@ export default function CustomerManager() {
       };
       if (statusFilter !== 'All') params.status = statusFilter;
       if (buyerTypeFilter !== 'All') params.buyerType = buyerTypeFilter;
-      if (searchQuery) params.search = searchQuery;
+      if (searchQuery.trim()) params.search = searchQuery.trim();
 
       const data = await getCustomersApi(token, params);
       setCustomers(data?.items || []);
@@ -80,11 +83,16 @@ export default function CustomerManager() {
     }
   };
 
-  // Reset page to 1 and fetch on filter changes
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 400);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Reset page to 1 and fetch on filter or search changes
   useEffect(() => {
     setPage(1);
     fetchCustomers(1);
-  }, [statusFilter, buyerTypeFilter, token]);
+  }, [statusFilter, buyerTypeFilter, debouncedSearch, token]);
 
   // Keep URL query parameters in sync with React state
   useEffect(() => {
@@ -193,7 +201,7 @@ export default function CustomerManager() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by firm, owner, gstin..."
+            placeholder="Search by firm, owner, mobile, email, GSTIN..."
             className="w-full pl-10 pr-4 py-2.5 glass-input bg-slate-50 border-slate-300 text-slate-900 text-xs rounded-xl"
           />
         </div>
@@ -238,7 +246,7 @@ export default function CustomerManager() {
           
           <button
             type="button"
-            onClick={fetchCustomers}
+            onClick={() => fetchCustomers()}
             className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl transition-colors shrink-0"
             title="Refresh list"
           >
@@ -322,6 +330,15 @@ export default function CustomerManager() {
               <Building2 className="w-12 h-12 text-slate-300 mx-auto" />
               <p className="font-semibold text-slate-700">No B2B Customers Found</p>
               <p className="text-[11px]">Adjust your filters or query string and try again.</p>
+              {searchQuery.trim() && statusFilter !== 'All' && (
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('All')}
+                  className="mt-2 px-4 py-2 rounded-xl bg-brand-50 text-brand-700 border border-brand-200 font-semibold text-xs hover:bg-brand-100 transition-colors"
+                >
+                  Search all statuses (currently showing only "{statusFilter}")
+                </button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -363,7 +380,7 @@ export default function CustomerManager() {
                       <td className="p-4">
                         <div className="font-semibold text-slate-800">{cust.ownerName || 'Unknown Owner'}</div>
                         <div className="text-slate-500 text-[11px] mt-0.5">{cust.email}</div>
-                        <div className="text-[10px] text-slate-400 font-mono mt-0.5">{cust.mobileNumber}</div>
+                        <div className="text-[10px] text-slate-400 font-mono mt-0.5">{formatIndianPhone(cust.mobileNumber)}</div>
                       </td>
 
                       {/* Registration Date */}
@@ -399,7 +416,7 @@ export default function CustomerManager() {
                       <td className="p-4 pr-6 text-right">
                         <div className="flex justify-end gap-1.5">
                           <a
-                            href={`/admin/users/${cust.id}`}
+                            href={`/logix-portal/users/${cust.id}`}
                             className={`px-2.5 py-1.5 rounded-lg font-semibold flex items-center gap-1 transition-all text-[11px] ${
                               cust.status === 'Pending Approval'
                                 ? 'bg-brand-600 hover:bg-brand-500 text-white shadow-sm hover:scale-[1.02]'

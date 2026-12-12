@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Uppy from '@uppy/core';
 import Dashboard from '@uppy/react/dashboard';
 import XHRUpload from '@uppy/xhr-upload';
@@ -12,6 +12,8 @@ import '@uppy/dashboard/css/style.min.css';
 import '../../styles/uppy-overrides.css';
 
 const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
+// Files per load; the next load starts when the bottom of the grid comes into view
+const PAGE_SIZE = 40;
 
 /**
  * MediaLibraryModal — WordPress-style media upload & selection modal.
@@ -31,6 +33,14 @@ export default function MediaLibraryModal({ isOpen, onClose, onSelect, onSelectM
   const [error, setError]         = useState(null);
   const [selected, setSelected]   = useState([]); // array of { id, url, filename }
   const [search, setSearch]       = useState('');
+  const [page, setPage]           = useState(1);
+  const [total, setTotal]         = useState(0);
+  const [hasMore, setHasMore]     = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
+  const loadSeq = useRef(0); // ignores answers from an older load after a refresh
+  const scrollRef = useRef(null);
+  const sentinelRef = useRef(null);
 
   // ── Uppy instance with proactive & reactive token refresh and WebP compression ───────────────
   const uppy = useMemo(() => {
@@ -127,24 +137,78 @@ export default function MediaLibraryModal({ isOpen, onClose, onSelect, onSelectM
     };
   }, [uppy]);
 
-  // ── Library fetch ────────────────────────────────────────────────────────
+  // ── Library fetch (infinite scroll: PAGE_SIZE files per load, newest first) ──
+  const loadPage = useCallback(async (pageNum) => {
+    const res = await fetchWithAuth(`${API_URL}/media?page=${pageNum}&limit=${PAGE_SIZE}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    // API returns { success, data: { items, total, page, totalPages } }
+    const data = json?.data?.items ? json.data : json;
+    return {
+      items: data?.items || [],
+      total: Number(data?.total) || 0,
+      totalPages: Number(data?.totalPages) || 1,
+    };
+  }, []);
+
+  // First page (opening the tab, refresh, after an upload)
   const fetchLibrary = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetchWithAuth(`${API_URL}/media?limit=100`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      // API returns { success, data: { items, total, ... } }
-      const items = json?.data?.items || json?.items || [];
+      const { items, total, totalPages } = await loadPage(1);
+      if (seq !== loadSeq.current) return;
       setLibrary(items);
+      setTotal(total);
+      setPage(1);
+      setHasMore(1 < totalPages);
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError(err.message);
       setLibrary([]);
+      setHasMore(false);
     } finally {
-      setIsLoading(false);
+      if (seq === loadSeq.current) setIsLoading(false);
     }
-  }, []);
+  }, [loadPage]);
+
+  // Next page, appended (skips files already shown, in case new uploads shifted the pages)
+  const loadMore = useCallback(async () => {
+    if (loadingMoreRef.current || !hasMore || isLoading) return;
+    loadingMoreRef.current = true;
+    setIsLoadingMore(true);
+    const seq = loadSeq.current;
+    try {
+      const next = page + 1;
+      const { items, total, totalPages } = await loadPage(next);
+      if (seq !== loadSeq.current) return;
+      setLibrary((prev) => {
+        const seen = new Set(prev.map((i) => i.id));
+        return [...prev, ...items.filter((i) => !seen.has(i.id))];
+      });
+      setTotal(total);
+      setPage(next);
+      setHasMore(next < totalPages && items.length > 0);
+    } catch (err) {
+      if (seq === loadSeq.current) setError(err.message);
+    } finally {
+      loadingMoreRef.current = false;
+      setIsLoadingMore(false);
+    }
+  }, [hasMore, isLoading, page, loadPage]);
+
+  // Load the next page when the bottom of the grid scrolls into view
+  useEffect(() => {
+    const target = sentinelRef.current;
+    if (!target || !hasMore || activeTab !== 'library') return;
+    const observer = new IntersectionObserver(
+      (entries) => { if (entries[0].isIntersecting) loadMore(); },
+      { root: scrollRef.current, rootMargin: '300px 0px' },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, loadMore, activeTab, library.length]);
 
   // Fetch library when tab switches to 'library' or modal opens
   useEffect(() => {
@@ -254,7 +318,7 @@ export default function MediaLibraryModal({ isOpen, onClose, onSelect, onSelectM
         </div>
 
         {/* ── Body ────────────────────────────────────────────────────────── */}
-        <div className="flex-1 overflow-y-auto min-h-0">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0">
 
           {/* Upload Tab */}
           {activeTab === 'upload' && (
@@ -289,7 +353,9 @@ export default function MediaLibraryModal({ isOpen, onClose, onSelect, onSelectM
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-[11px] text-slate-400 font-semibold">
-                    {filtered.length} file{filtered.length !== 1 ? 's' : ''}
+                    {search
+                      ? `${filtered.length} match${filtered.length !== 1 ? 'es' : ''} in ${library.length} loaded`
+                      : `${library.length} of ${total || library.length} file${(total || library.length) !== 1 ? 's' : ''}`}
                   </span>
                   <button onClick={fetchLibrary} className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-slate-600 hover:bg-slate-50 transition-all" title="Refresh">
                     <RefreshCw className="w-3.5 h-3.5" />
@@ -365,6 +431,30 @@ export default function MediaLibraryModal({ isOpen, onClose, onSelect, onSelectM
                     );
                   })}
                 </div>
+              )}
+
+              {/* Infinite scroll: next PAGE_SIZE files load when this comes into view */}
+              {!isLoading && hasMore && (
+                <div ref={sentinelRef} className="pt-1">
+                  {isLoadingMore ? (
+                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 animate-pulse" aria-label="Loading more files">
+                      {[1, 2, 3, 4, 5, 6].map((i) => (
+                        <div key={i} className="aspect-square rounded-xl bg-slate-200" />
+                      ))}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={loadMore}
+                      className="w-full py-2 rounded-xl border border-dashed border-slate-200 text-[11px] font-semibold text-slate-500 hover:bg-slate-50"
+                    >
+                      Load more ({Math.max(0, total - library.length)} left)
+                    </button>
+                  )}
+                </div>
+              )}
+              {!isLoading && !hasMore && library.length > PAGE_SIZE && (
+                <p className="text-center text-[11px] text-slate-400 pt-1">All {library.length} files loaded</p>
               )}
             </div>
           )}

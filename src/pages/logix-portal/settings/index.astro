@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import AdminSettingsView from '../../../components/react/AdminSettingsView.jsx';
+---
+
+<AdminLayout
+  title="Platform Settings | TradeLogix Studio"
+  headerTitle="Platform Settings"
+  headerSubtitle="Company details, logo, tax registration and address used on invoices and emails"
+>
+  <AdminSettingsView client:load initialSection="platform" />
+</AdminLayout>

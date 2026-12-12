@@ -34,12 +34,19 @@ const resolveMediaUrl = (url) => {
   return url;
 };
 
-const companyName = platformSettings?.companyName || 'TradeLogix Solutions Private Limited';
-const companyAddress = platformSettings?.companyAddress || '804, Prime Corporate Park, Marol, Andheri East, Mumbai, MH - 400059';
-const gstin = platformSettings?.gstin || '27AAACT9921M1ZT';
-const panNumber = platformSettings?.panNumber || 'AAACT9921M';
-const cinNumber = platformSettings?.cinNumber || 'U72900MH2024PTC123456';
-const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central Fulfillment Hub (WH-01), Maharashtra';
+// Company details come only from admin Platform Settings; blank values are hidden
+const companyName = platformSettings?.companyName || '';
+const companyAddress = platformSettings?.companyAddress || '';
+const gstin = platformSettings?.gstin || '';
+const panNumber = platformSettings?.panNumber || '';
+const cinNumber = platformSettings?.cinNumber || '';
+const warehouseLocation = platformSettings?.warehouseLocation || '';
+
+// Long-lived CDN Edge Cache for static informational page
+Astro.response.headers.set(
+  'Cache-Control',
+  'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+);
 ---
 
 <ShopLayout 
@@ -64,13 +71,17 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
               </div>
             )}
 
-            <h1 class="font-display font-extrabold text-3xl sm:text-5xl lg:text-6xl text-white tracking-tight leading-tight whitespace-pre-line">
-              {hero.title || 'Powering Next-Gen Wholesale Tech Commerce'}
-            </h1>
+            {hero.title && (
+              <h1 class="font-display font-extrabold text-3xl sm:text-5xl lg:text-6xl text-white tracking-tight leading-tight whitespace-pre-line">
+                {hero.title}
+              </h1>
+            )}
 
-            <p class="text-slate-300 text-sm sm:text-base leading-relaxed max-w-2xl font-normal whitespace-pre-line">
-              {hero.subtitle || "TradeLogix is India's premier B2B wholesale distribution ecosystem. We connect certified electronics retailers, corporate procurement desks, IT system integrators, and regional dealers directly with verified OEM hardware manufacturers."}
-            </p>
+            {hero.subtitle && (
+              <p class="text-slate-300 text-sm sm:text-base leading-relaxed max-w-2xl font-normal whitespace-pre-line">
+                {hero.subtitle}
+              </p>
+            )}
 
             <div class="flex flex-wrap items-center gap-4 pt-2">
               {hero.primaryCtaText && (
@@ -102,7 +113,7 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
     {metrics.enabled !== false && (
       <section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6">
-          {metrics.metric1 && (
+          {(metrics.metric1?.value || metrics.metric1?.label) && (
             <div class="p-6 sm:p-8 rounded-2xl bg-white border border-slate-200/80 shadow-sm text-center space-y-1 hover:border-brand-300 transition-all group">
               <div class="text-3xl sm:text-4xl font-black font-display text-slate-900 group-hover:text-brand-600 transition-colors">
                 {metrics.metric1.value}
@@ -116,7 +127,7 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
             </div>
           )}
 
-          {metrics.metric2 && (
+          {(metrics.metric2?.value || metrics.metric2?.label) && (
             <div class="p-6 sm:p-8 rounded-2xl bg-white border border-slate-200/80 shadow-sm text-center space-y-1 hover:border-brand-300 transition-all group">
               <div class="text-3xl sm:text-4xl font-black font-display text-slate-900 group-hover:text-brand-600 transition-colors">
                 {metrics.metric2.value}
@@ -130,7 +141,7 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
             </div>
           )}
 
-          {metrics.metric3 && (
+          {(metrics.metric3?.value || metrics.metric3?.label) && (
             <div class="p-6 sm:p-8 rounded-2xl bg-white border border-slate-200/80 shadow-sm text-center space-y-1 hover:border-brand-300 transition-all group">
               <div class="text-3xl sm:text-4xl font-black font-display text-slate-900 group-hover:text-brand-600 transition-colors">
                 {metrics.metric3.value}
@@ -144,7 +155,7 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
             </div>
           )}
 
-          {metrics.metric4 && (
+          {(metrics.metric4?.value || metrics.metric4?.label) && (
             <div class="p-6 sm:p-8 rounded-2xl bg-white border border-slate-200/80 shadow-sm text-center space-y-1 hover:border-brand-300 transition-all group">
               <div class="text-3xl sm:text-4xl font-black font-display text-slate-900 group-hover:text-brand-600 transition-colors">
                 {metrics.metric4.value}
@@ -170,17 +181,21 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
               {pillars.badge}
             </span>
           )}
-          <h2 class="text-2xl sm:text-4xl font-display font-extrabold text-slate-900">
-            {pillars.title || 'Engineered Specifically for Wholesale Buyers'}
-          </h2>
-          <p class="text-xs sm:text-sm text-slate-500">
-            {pillars.subtitle || 'Unlike retail marketplaces, TradeLogix delivers dedicated B2B commercial parameters, multi-tier quantity pricing, and automated compliance.'}
-          </p>
+          {pillars.title && (
+            <h2 class="text-2xl sm:text-4xl font-display font-extrabold text-slate-900">
+              {pillars.title}
+            </h2>
+          )}
+          {pillars.subtitle && (
+            <p class="text-xs sm:text-sm text-slate-500">
+              {pillars.subtitle}
+            </p>
+          )}
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8">
           <!-- Pillar 1 -->
-          {pillars.pillar1 && (
+          {(pillars.pillar1?.title || pillars.pillar1?.description) && (
             <div class="p-8 rounded-3xl bg-gradient-to-br from-white to-slate-50 border border-slate-200 shadow-sm space-y-4 hover:shadow-md transition-all">
               <div class="w-12 h-12 rounded-2xl bg-brand-100 text-brand-700 flex items-center justify-center font-bold">
                 <span class="material-symbols-outlined text-[26px]">{pillars.pillar1.icon || 'verified'}</span>
@@ -193,7 +208,7 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
           )}
 
           <!-- Pillar 2 -->
-          {pillars.pillar2 && (
+          {(pillars.pillar2?.title || pillars.pillar2?.description) && (
             <div class="p-8 rounded-3xl bg-gradient-to-br from-white to-slate-50 border border-slate-200 shadow-sm space-y-4 hover:shadow-md transition-all">
               <div class="w-12 h-12 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold">
                 <span class="material-symbols-outlined text-[26px]">{pillars.pillar2.icon || 'warehouse'}</span>
@@ -206,7 +221,7 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
           )}
 
           <!-- Pillar 3 -->
-          {pillars.pillar3 && (
+          {(pillars.pillar3?.title || pillars.pillar3?.description) && (
             <div class="p-8 rounded-3xl bg-gradient-to-br from-white to-slate-50 border border-slate-200 shadow-sm space-y-4 hover:shadow-md transition-all">
               <div class="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
                 <span class="material-symbols-outlined text-[26px]">{pillars.pillar3.icon || 'receipt_long'}</span>
@@ -227,13 +242,17 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
         <div class="p-8 sm:p-12 rounded-3xl bg-slate-900 text-white border border-slate-800 space-y-8">
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-6 border-b border-slate-800 pb-8">
             <div>
-              <span class="text-xs font-bold text-brand-400 uppercase tracking-wider">
-                {accreditation.title || 'Corporate Identification'}
-              </span>
-              <h3 class="text-2xl font-bold font-display text-white mt-1">{companyName}</h3>
-              <p class="text-xs text-slate-400 mt-1 max-w-xl">
-                {accreditation.subtitle || 'Operating under the Ministry of Corporate Affairs, Government of India. In full compliance with IT Act & GST Act regulations.'}
-              </p>
+              {accreditation.title && (
+                <span class="text-xs font-bold text-brand-400 uppercase tracking-wider">
+                  {accreditation.title}
+                </span>
+              )}
+              {companyName && <h3 class="text-2xl font-bold font-display text-white mt-1">{companyName}</h3>}
+              {accreditation.subtitle && (
+                <p class="text-xs text-slate-400 mt-1 max-w-xl">
+                  {accreditation.subtitle}
+                </p>
+              )}
             </div>
 
             {cinNumber && (
@@ -245,35 +264,47 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
             )}
           </div>
 
+          {(gstin || panNumber || companyAddress || warehouseLocation) && (
           <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-6 text-xs">
-            <div class="space-y-1">
-              <div class="text-slate-400 uppercase text-[10px] font-bold tracking-wider">GSTIN Identifier</div>
-              <div class="font-mono font-bold text-white text-sm">{gstin}</div>
-              <div class="text-[11px] text-emerald-400 flex items-center gap-1">
-                <span class="material-symbols-outlined text-[14px]">check_circle</span> Active & Verified
+            {gstin && (
+              <div class="space-y-1">
+                <div class="text-slate-400 uppercase text-[10px] font-bold tracking-wider">GSTIN Identifier</div>
+                <div class="font-mono font-bold text-white text-sm">{gstin}</div>
+                {accreditation.gstinNote && (
+                  <div class="text-[11px] text-emerald-400 flex items-center gap-1">
+                    <span class="material-symbols-outlined text-[14px]">check_circle</span> {accreditation.gstinNote}
+                  </div>
+                )}
               </div>
-            </div>
+            )}
 
-            <div class="space-y-1">
-              <div class="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Corporate PAN</div>
-              <div class="font-mono font-bold text-white text-sm">{panNumber}</div>
-              <div class="text-[11px] text-slate-400">Income Tax Department</div>
-            </div>
-
-            <div class="space-y-1">
-              <div class="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Registered Dock Office</div>
-              <div class="font-medium text-slate-300 leading-relaxed">
-                {companyAddress}
+            {panNumber && (
+              <div class="space-y-1">
+                <div class="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Corporate PAN</div>
+                <div class="font-mono font-bold text-white text-sm">{panNumber}</div>
+                {accreditation.panNote && <div class="text-[11px] text-slate-400">{accreditation.panNote}</div>}
               </div>
-            </div>
+            )}
 
-            <div class="space-y-1">
-              <div class="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Central Fulfillment Node</div>
-              <div class="font-medium text-slate-300 leading-relaxed">
-                {warehouseLocation}
+            {companyAddress && (
+              <div class="space-y-1">
+                <div class="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Registered Dock Office</div>
+                <div class="font-medium text-slate-300 leading-relaxed">
+                  {companyAddress}
+                </div>
               </div>
-            </div>
+            )}
+
+            {warehouseLocation && (
+              <div class="space-y-1">
+                <div class="text-slate-400 uppercase text-[10px] font-bold tracking-wider">Central Fulfillment Node</div>
+                <div class="font-medium text-slate-300 leading-relaxed">
+                  {warehouseLocation}
+                </div>
+              </div>
+            )}
           </div>
+          )}
         </div>
       </section>
     )}
@@ -283,12 +314,16 @@ const warehouseLocation = platformSettings?.warehouseLocation || 'Mumbai Central
       <section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div class="rounded-3xl p-8 sm:p-12 bg-gradient-to-r from-brand-600 to-indigo-700 text-white flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl">
           <div class="space-y-2 text-center md:text-left">
-            <h3 class="font-display font-extrabold text-2xl sm:text-3xl">
-              {ctaBanner.title || 'Ready to scale your wholesale inventory?'}
-            </h3>
-            <p class="text-xs sm:text-sm text-brand-100 max-w-xl">
-              {ctaBanner.subtitle || 'Get instant access to wholesale tier pricing, live stock availability, and expedited dispatch terms.'}
-            </p>
+            {ctaBanner.title && (
+              <h3 class="font-display font-extrabold text-2xl sm:text-3xl">
+                {ctaBanner.title}
+              </h3>
+            )}
+            {ctaBanner.subtitle && (
+              <p class="text-xs sm:text-sm text-brand-100 max-w-xl">
+                {ctaBanner.subtitle}
+              </p>
+            )}
           </div>
 
           <div class="flex items-center gap-3 shrink-0">

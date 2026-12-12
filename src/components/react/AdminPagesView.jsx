@@ -137,7 +137,7 @@ export default function AdminPagesView() {
           </a>
 
           <a
-            href="/admin/pages/new"
+            href="/logix-portal/pages/new"
             className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-lg shadow-brand-500/30 transition-all hover:scale-105 active:scale-95 flex items-center gap-2"
           >
             <span className="material-symbols-outlined text-[18px]">add_circle</span>
@@ -272,7 +272,7 @@ export default function AdminPagesView() {
               </p>
             </div>
             <a
-              href="/admin/pages/new"
+              href="/logix-portal/pages/new"
               className="px-4 py-2 rounded-xl bg-brand-600 text-white text-xs font-bold hover:bg-brand-500 transition-all inline-flex items-center gap-1.5 shadow-sm"
             >
               <span className="material-symbols-outlined text-[16px]">add</span>
@@ -293,7 +293,7 @@ export default function AdminPagesView() {
               <tbody className="divide-y divide-slate-100 text-xs">
                 {filteredPages.map((page) => {
                   const storefrontUrl = getStorefrontUrl(page.slug);
-                  const editUrl = `/admin/pages/${page.id || page.slug}`;
+                  const editUrl = `/logix-portal/pages/${page.id || page.slug}`;
 
                   return (
                     <tr key={page.id || page.slug} className="hover:bg-slate-50/60 transition-colors group">

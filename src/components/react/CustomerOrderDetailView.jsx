@@ -26,7 +26,10 @@ import {
   XCircle,
 } from 'lucide-react';
 
-import { getFullInvoiceUrl } from '../../utils/invoiceUtils.js';
+import { getFullInvoiceUrl, openInvoicePdf } from '../../utils/invoiceUtils.js';
+import { formatIndianPhone } from '../../utils/phone.js';
+import { getPaymentFeeLabel } from '../../utils/paymentFee.js';
+import { getPlatformName } from '../../utils/brand.js';
 
 
 export default function CustomerOrderDetailView({ orderId }) {
@@ -64,6 +67,9 @@ export default function CustomerOrderDetailView({ orderId }) {
     if (s.includes('shipped') || s.includes('dispatched')) {
       return 'bg-blue-100 text-blue-800 border-blue-200';
     }
+    if (s.includes('confirmed')) {
+      return 'bg-teal-100 text-teal-800 border-teal-200';
+    }
     if (s.includes('processing')) {
       return 'bg-indigo-100 text-indigo-800 border-indigo-200';
     }
@@ -72,6 +78,10 @@ export default function CustomerOrderDetailView({ orderId }) {
     }
     return 'bg-slate-100 text-slate-700 border-slate-200';
   };
+
+  // Invoice PDFs are served by the authenticated API endpoint (no public file links)
+  const showInvoice = (download = false) =>
+    openInvoicePdf(order, { download }).catch((e) => toast.error(e.message || 'Could not open the invoice PDF'));
 
   if (loading) {
     return (
@@ -130,7 +140,7 @@ export default function CustomerOrderDetailView({ orderId }) {
                 toast.info('The official tax invoice PDF has not been uploaded by the merchant yet.');
                 return;
               }
-              window.open(getFullInvoiceUrl(order.invoicePdfUrl), '_blank');
+              showInvoice(true);
             }}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl gradient-brand text-white shadow-sm text-xs font-bold hover:opacity-95 transition-all cursor-pointer"
             title={order.invoicePdfUrl ? 'Download Official Tax Invoice PDF' : 'Invoice PDF pending upload'}
@@ -139,14 +149,13 @@ export default function CustomerOrderDetailView({ orderId }) {
           </button>
 
           {order.invoicePdfUrl ? (
-            <a
-              href={getFullInvoiceUrl(order.invoicePdfUrl)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 shadow-sm text-slate-700 hover:text-slate-900 text-xs font-bold transition-all"
+            <button
+              type="button"
+              onClick={() => showInvoice()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 shadow-sm text-slate-700 hover:text-slate-900 text-xs font-bold transition-all cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5 text-slate-500" /> View Invoice
-            </a>
+            </button>
           ) : (
             <button
               type="button"
@@ -209,8 +218,26 @@ export default function CustomerOrderDetailView({ orderId }) {
                   {order.cancelReason || 'This order was cancelled by the order administration desk.'}
                 </p>
               </div>
+              {order.refundStatus === 'Refund Pending' && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] leading-relaxed">
+                  <strong>Refund in progress:</strong> {formatPrice(order.refundAmount || 0)} is being refunded to your original payment method or bank account (usually within 5–7 business days). You'll get an email with the transaction reference once it's processed.
+                </div>
+              )}
+              {order.refundStatus === 'Refunded' && (
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] leading-relaxed space-y-0.5">
+                  <p><strong>Refund processed:</strong> {formatPrice(order.refundAmount || 0)} via {order.refundMethod || 'bank transfer'}</p>
+                  {order.refundReference && <p>Reference: <span className="font-mono">{order.refundReference}</span></p>}
+                  {order.refundedAt && <p>Processed on {new Date(order.refundedAt).toLocaleDateString('en-IN')}</p>}
+                </div>
+              )}
               <div className="pt-2 border-t border-slate-100 flex items-center justify-between flex-wrap gap-2 text-[11px] text-slate-500">
-                <span>Any prepaid amounts are credited back or refunded to the original payment instrument within 3-5 business days.</span>
+                <span>
+                  {order.cancellationType === 'PAYMENT_FAILED'
+                    ? 'No amount was charged for this order. If money was debited from your account, please contact support with your transaction reference.'
+                    : order.refundStatus
+                      ? 'Questions about your refund? Our support desk can help.'
+                      : 'Any prepaid amounts are credited back or refunded to the original payment instrument within 3-5 business days.'}
+                </span>
                 <a href="mailto:support@tradelogix.in" className="text-brand-600 font-bold hover:underline">
                   Contact Support Desk
                 </a>
@@ -242,7 +269,7 @@ export default function CustomerOrderDetailView({ orderId }) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
                 <div>
                   <span className="text-slate-500 text-[11px]">Logistics Carrier:</span>
-                  <div className="font-bold text-slate-900">{order.carrierName || 'TradeLogix Express Air Cargo'}</div>
+                  <div className="font-bold text-slate-900">{order.carrierName || `${getPlatformName()} Express Air Cargo`}</div>
                 </div>
                 <div>
                   <span className="text-slate-500 text-[11px]">Tracking AWB No:</span>
@@ -274,7 +301,7 @@ export default function CustomerOrderDetailView({ orderId }) {
                   {order.shippingAddress?.city}, {order.shippingAddress?.state} - <span className="font-mono font-semibold">{order.shippingAddress?.pincode}</span>
                 </div>
                 <div className="pt-1 text-slate-500">
-                  Phone: <span className="font-semibold text-slate-800">{order.shippingAddress?.phone || order.customerMobile}</span>
+                  Phone: <span className="font-semibold text-slate-800">{formatIndianPhone(order.shippingAddress?.phone || order.customerMobile)}</span>
                 </div>
               </div>
             </div>
@@ -302,8 +329,13 @@ export default function CustomerOrderDetailView({ orderId }) {
                     {billingAddr.city}, {billingAddr.state} - <span className="font-mono font-semibold">{billingAddr.pincode}</span>
                   </div>
                   <div className="pt-1 text-slate-500">
-                    Contact: <span className="font-semibold text-slate-800">{billingAddr.phone || order.shippingAddress?.phone}</span>
+                    Contact: <span className="font-semibold text-slate-800">{formatIndianPhone(billingAddr.phone || order.shippingAddress?.phone)}</span>
                   </div>
+                  {order.gstin && (
+                    <div className="text-slate-500">
+                      GSTIN: <span className="font-mono font-semibold text-slate-800">{order.gstin}</span>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="text-xs text-slate-400 italic pt-1">
@@ -322,12 +354,12 @@ export default function CustomerOrderDetailView({ orderId }) {
                   Payment Settlement
                 </div>
                 <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold">
-                  {order.paymentMethod || 'Razorpay'}
+                  {order.paymentMethod === 'HDFC' ? 'HDFC Bank' : order.paymentMethod || 'Razorpay'}
                 </span>
               </div>
               <div className="text-xs text-slate-600 space-y-1.5">
                 <div>
-                  Method: <span className="font-bold text-slate-900">{order.paymentMethod || 'Razorpay Online'}</span>
+                  Method: <span className="font-bold text-slate-900">{order.paymentMethod === 'HDFC' ? 'Online via HDFC Bank' : order.paymentMethod || 'Razorpay Online'}</span>
                 </div>
                 <div>
                   Status: <span className="font-bold text-slate-900">{order.paymentStatus || 'Verified'}</span>
@@ -380,38 +412,26 @@ export default function CustomerOrderDetailView({ orderId }) {
           {/* Calculations Footer */}
           <div className="bg-slate-50/70 p-5 border-t border-slate-200 space-y-2 text-xs">
             <div className="flex justify-between text-slate-600">
-              <span>Subtotal (Excl. Taxes)</span>
+              <span>Subtotal</span>
               <span className="font-semibold text-slate-900">{formatPrice(order.subtotal)}</span>
             </div>
 
-            {/* Applied Promotional Coupon Discount */}
-            {(() => {
-              const explicitDisc = order.discountAmount !== undefined && order.discountAmount !== null ? parseFloat(order.discountAmount) : 0;
-              const couponCode = order.couponCode;
-              const orderTot = parseFloat(order.total || order.totalAmount || 0);
-              const orderSub = parseFloat(order.subtotal || 0);
-              const diff = orderSub > 0 && orderTot > 0 ? (orderSub * 1.18 - orderTot) : 0;
-              const implicitDisc = diff > 5 ? Math.round(diff / 1.18) : 0;
-              const finalDisc = explicitDisc > 0 ? explicitDisc : implicitDisc;
-              const displayCode = couponCode || (finalDisc > 0 ? 'FLAT10%' : '');
+            {/* Coupon discount — only when one was actually applied to this order */}
+            {parseFloat(order.discountAmount || 0) > 0 && (
+              <div className="flex items-center justify-between text-emerald-700 font-semibold">
+                <span className="flex items-center gap-1">
+                  <Tag className="w-3.5 h-3.5 text-emerald-600" /> Coupon Discount{order.couponCode ? ` (${order.couponCode})` : ''}
+                </span>
+                <span>- {formatPrice(order.discountAmount)}</span>
+              </div>
+            )}
 
-              if (finalDisc > 0 || displayCode) {
-                return (
-                  <div className="flex items-center justify-between text-emerald-700 font-semibold">
-                    <span className="flex items-center gap-1">
-                      <Tag className="w-3.5 h-3.5 text-emerald-600" /> Coupon Discount {displayCode ? `(${displayCode})` : ''}
-                    </span>
-                    <span>- {formatPrice(finalDisc > 0 ? finalDisc : 1500)}</span>
-                  </div>
-                );
-              }
-              return null;
-            })()}
-
-            <div className="flex justify-between text-slate-600">
-              <span>GST 18% (B2B Input Tax Credit Available)</span>
-              <span className="font-semibold text-slate-900">{formatPrice(order.taxAmount)}</span>
-            </div>
+            {parseFloat(order.paymentFee || 0) > 0 && (
+              <div className="flex items-center justify-between text-slate-600">
+                <span>{getPaymentFeeLabel(order.paymentMethod)}</span>
+                <span className="font-semibold text-slate-900">+ {formatPrice(order.paymentFee)}</span>
+              </div>
+            )}
             <div className="flex justify-between text-slate-600">
               <span>Logistics & Freight</span>
               <span className="font-bold text-emerald-600 uppercase">FREE DELIVERY</span>

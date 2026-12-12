@@ -1,109 +1,10 @@
+import { apiDelete } from '../utils/apiDelete.js';
+
 const COUPONS_STORAGE_KEY = 'tradelogix_coupons_v1';
 const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
 
 // Initial Mock Seed Data matching WooCommerce reference screenshot
-export const INITIAL_MOCK_COUPONS = [
-  {
-    id: 'c1-1544666',
-    code: 'pm-1544666',
-    description: '15% Discount',
-    discountType: 'percent',
-    amount: 15,
-    allowFreeShipping: true,
-    expiryDate: '2028-12-31T23:59:59.000Z',
-    minimumSpend: 500,
-    maximumSpend: 50000,
-    individualUse: false,
-    excludeSaleItems: false,
-    productIds: [],
-    excludeProductIds: [],
-    categoryIds: [],
-    excludeCategoryIds: [],
-    brandIds: [],
-    excludeBrandIds: [],
-    emailWhitelist: [],
-    usageLimit: null,
-    usageLimitPerUser: 1,
-    usageCount: 5,
-    status: 'publish',
-    createdAt: new Date('2024-01-10').toISOString(),
-  },
-  {
-    id: 'c2-1044661',
-    code: 'pm-1044661',
-    description: '10% Discount',
-    discountType: 'percent',
-    amount: 10,
-    allowFreeShipping: false,
-    expiryDate: '2026-12-31T23:59:59.000Z',
-    minimumSpend: 1000,
-    maximumSpend: null,
-    individualUse: true,
-    excludeSaleItems: true,
-    productIds: [],
-    excludeProductIds: [],
-    categoryIds: [],
-    excludeCategoryIds: [],
-    brandIds: [],
-    excludeBrandIds: [],
-    emailWhitelist: [],
-    usageLimit: null,
-    usageLimitPerUser: null,
-    usageCount: 0,
-    status: 'publish',
-    createdAt: new Date('2024-02-14').toISOString(),
-  },
-  {
-    id: 'c3-0544656',
-    code: 'pm-0544656',
-    description: '5% discount',
-    discountType: 'percent',
-    amount: 5,
-    allowFreeShipping: false,
-    expiryDate: '2026-12-31T23:59:59.000Z',
-    minimumSpend: null,
-    maximumSpend: null,
-    individualUse: false,
-    excludeSaleItems: false,
-    productIds: [],
-    excludeProductIds: [],
-    categoryIds: [],
-    excludeCategoryIds: [],
-    brandIds: [],
-    excludeBrandIds: [],
-    emailWhitelist: [],
-    usageLimit: 100,
-    usageLimitPerUser: null,
-    usageCount: 0,
-    status: 'publish',
-    createdAt: new Date('2024-03-01').toISOString(),
-  },
-  {
-    id: 'c4-welcome10',
-    code: 'welcome-10',
-    description: '10%, WELCOME DISCOUNT',
-    discountType: 'percent',
-    amount: 10,
-    allowFreeShipping: false,
-    expiryDate: '2026-12-31T23:59:59.000Z',
-    minimumSpend: 200,
-    maximumSpend: null,
-    individualUse: true,
-    excludeSaleItems: false,
-    productIds: [],
-    excludeProductIds: [],
-    categoryIds: [],
-    excludeCategoryIds: [],
-    brandIds: [],
-    excludeBrandIds: [],
-    emailWhitelist: [],
-    usageLimit: null,
-    usageLimitPerUser: 1,
-    usageCount: 4,
-    status: 'publish',
-    createdAt: new Date('2024-01-01').toISOString(),
-  },
-];
+
 
 export function getLocalCoupons() {
   if (typeof window !== 'undefined') {
@@ -142,7 +43,7 @@ export async function fetchCouponsApi(params = {}) {
   if (params.limit) query.set('limit', String(params.limit));
 
   try {
-    const res = await fetch(`${API_URL}/api/admin/coupons?${query.toString()}`);
+    const res = await fetch(`${API_URL}/api/logix-portal/coupons?${query.toString()}`);
     if (res.ok) {
       const raw = await res.json();
       const payload = raw && raw.data !== undefined ? raw.data : raw;
@@ -204,7 +105,7 @@ export async function fetchCouponsApi(params = {}) {
  */
 export async function fetchCouponByIdApi(id) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/coupons/${id}`);
+    const res = await fetch(`${API_URL}/api/logix-portal/coupons/${id}`);
     if (res.ok) {
       const raw = await res.json();
       return raw && raw.data !== undefined ? raw.data : raw;
@@ -222,7 +123,7 @@ export async function fetchCouponByIdApi(id) {
  */
 export async function createCouponApi(payload) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/coupons`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/coupons`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -256,7 +157,7 @@ export async function createCouponApi(payload) {
  */
 export async function updateCouponApi(id, payload) {
   try {
-    const res = await fetch(`${API_URL}/api/admin/coupons/${id}`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/coupons/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -287,16 +188,7 @@ export async function updateCouponApi(id, payload) {
  * Delete a coupon
  */
 export async function deleteCouponApi(id) {
-  try {
-    const res = await fetch(`${API_URL}/api/admin/coupons/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      const items = getLocalCoupons().filter((c) => c.id !== id);
-      saveLocalCoupons(items);
-      return { success: true };
-    }
-  } catch (err) {
-    console.warn('Backend delete failed, removing locally:', err);
-  }
+  await apiDelete(`${API_URL}/api/logix-portal/coupons/${id}`);
   const items = getLocalCoupons().filter((c) => c.id !== id);
   saveLocalCoupons(items);
   return { success: true };
@@ -307,7 +199,7 @@ export async function deleteCouponApi(id) {
  */
 export async function generateCouponCodeApi(prefix = 'pm-') {
   try {
-    const res = await fetch(`${API_URL}/api/admin/coupons/generate-code`, {
+    const res = await fetch(`${API_URL}/api/logix-portal/coupons/generate-code`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prefix }),
@@ -391,8 +283,8 @@ function validateCouponLocally(validatePayload) {
     discount = items.reduce((acc, it) => acc + Math.min(Number(coupon.amount), it.price) * it.quantity, 0);
   }
 
-  discount = Math.max(0, Math.min(discount, subtotal));
-  discount = Math.round(discount * 100) / 100;
+  // Whole rupees (round-off), matching the server
+  discount = Math.max(0, Math.min(Math.round(discount), subtotal));
 
   return {
     valid: true,
@@ -411,11 +303,9 @@ function validateCouponLocally(validatePayload) {
  */
 export async function fetchAvailableCouponsApi(customerEmail, customerId) {
   try {
-    const params = new URLSearchParams();
-    if (customerEmail) params.append('customerEmail', customerEmail);
-    if (customerId) params.append('customerId', customerId);
-
-    const res = await fetch(`${API_URL}/api/coupons/available?${params.toString()}`);
+    // The server takes the customer from the sign-in token (added by the global fetch wrapper in
+    // BaseLayout); customerEmail / customerId are only used by the local fallback below
+    const res = await fetch(`${API_URL}/api/coupons/available`);
     if (res.ok) {
       const raw = await res.json();
       const payload = raw && raw.data !== undefined ? raw.data : raw;
@@ -477,7 +367,7 @@ export async function fetchAvailableCouponsApi(customerEmail, customerId) {
 export async function searchCouponProductsApi(searchQuery = '', limit = 50) {
   try {
     const q = encodeURIComponent(searchQuery);
-    const res = await fetch(`${API_URL}/api/admin/coupons/catalog/search-products?search=${q}&limit=${limit}`);
+    const res = await fetch(`${API_URL}/api/logix-portal/coupons/catalog/search-products?search=${q}&limit=${limit}`);
     if (res.ok) {
       const raw = await res.json();
       const payload = raw && raw.data !== undefined ? raw.data : raw;
@@ -494,7 +384,7 @@ export async function searchCouponProductsApi(searchQuery = '', limit = 50) {
  */
 export async function fetchCouponCategoriesApi() {
   try {
-    const res = await fetch(`${API_URL}/api/admin/coupons/catalog/categories`);
+    const res = await fetch(`${API_URL}/api/logix-portal/coupons/catalog/categories`);
     if (res.ok) {
       const raw = await res.json();
       const payload = raw && raw.data !== undefined ? raw.data : raw;
@@ -511,7 +401,7 @@ export async function fetchCouponCategoriesApi() {
  */
 export async function fetchCouponBrandsApi() {
   try {
-    const res = await fetch(`${API_URL}/api/admin/coupons/catalog/brands`);
+    const res = await fetch(`${API_URL}/api/logix-portal/coupons/catalog/brands`);
     if (res.ok) {
       const raw = await res.json();
       const payload = raw && raw.data !== undefined ? raw.data : raw;
@@ -529,7 +419,7 @@ export async function fetchCouponBrandsApi() {
 export async function fetchCouponCustomersApi(searchQuery = '') {
   try {
     const q = encodeURIComponent(searchQuery);
-    const res = await fetch(`${API_URL}/api/admin/coupons/catalog/customers?search=${q}`);
+    const res = await fetch(`${API_URL}/api/logix-portal/coupons/catalog/customers?search=${q}`);
     if (res.ok) {
       const raw = await res.json();
       const payload = raw && raw.data !== undefined ? raw.data : raw;

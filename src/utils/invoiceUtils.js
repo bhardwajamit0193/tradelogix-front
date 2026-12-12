@@ -53,3 +53,49 @@ export function getFullInvoiceUrl(url) {
     const localFallback = (typeof import.meta !== 'undefined' && import.meta.env?.PUBLIC_API_URL) || 'http://localhost:6543';
     return `${localFallback.replace(/\/$/, '')}${normalizedPath}`;
 }
+
+/**
+ * Opens (or downloads) an order's invoice PDF. Uploaded invoices are not public files: they are
+ * fetched from the authenticated GET /api/orders/:id/invoice endpoint (admin or the order's owner)
+ * and shown from a blob URL. External invoice links set by an admin still open directly.
+ * Returns a promise; rejects with a user-facing message on failure.
+ */
+export async function openInvoicePdf(order, { download = false } = {}) {
+    const stored = order?.invoicePdfUrl;
+    if (!order?.id || !stored) throw new Error('No invoice has been uploaded for this order yet.');
+
+    if (/^https?:\/\//i.test(stored) && !stored.includes('/uploads/invoices/')) {
+        window.open(stored, '_blank', 'noopener');
+        return;
+    }
+
+    // Reserve the tab synchronously (inside the click) so popup blockers allow it
+    const pendingTab = download ? null : window.open('', '_blank');
+    try {
+        const { fetchWithAuth } = await import('../store/authStore.js');
+        const apiBase = getFullInvoiceUrl('/').replace(/\/$/, '');
+        // no-store: the global API cache stores bodies as text, which would corrupt a PDF
+        const res = await fetchWithAuth(`${apiBase}/api/orders/${encodeURIComponent(order.id)}/invoice`, { cache: 'no-store' });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.message || 'Could not load the invoice PDF.');
+        }
+        const blobUrl = URL.createObjectURL(await res.blob());
+        if (download) {
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = `${order.invoiceNumber || order.id}.pdf`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        } else if (pendingTab) {
+            pendingTab.location.href = blobUrl;
+        } else {
+            window.open(blobUrl, '_blank');
+        }
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (e) {
+        pendingTab?.close();
+        throw e;
+    }
+}

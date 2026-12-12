@@ -1,5 +1,6 @@
 import { atom, computed } from 'nanostores';
 import { toast } from 'sonner';
+import { fetchWithAuth, onBeforeLogout, userStore } from './authStore.js';
 
 const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
 
@@ -82,7 +83,8 @@ export const enrichCartItemsWithTiers = async () => {
   const currentItems = cartItems.get();
   if (!Array.isArray(currentItems) || currentItems.length === 0) return;
 
-  const itemsNeedingTiers = currentItems.filter((i) => !i.tiers || i.tiers.length === 0);
+  // Items without tiers, plus any saved with a missing/zero price (re-priced from the API)
+  const itemsNeedingTiers = currentItems.filter((i) => !i.tiers || i.tiers.length === 0 || !(Number(i.price) > 0) || !(Number(i.basePrice) > 0) || typeof i.isPhysicalProduct !== 'boolean');
   if (itemsNeedingTiers.length === 0) {
     // Check if any prices mismatch their tier quantities
     let anyPriceMismatch = false;
@@ -117,11 +119,16 @@ export const enrichCartItemsWithTiers = async () => {
         const rawBase = p.pricing?.basePrice ? parseFloat(p.pricing.basePrice) : (parseFloat(p.price) || item.price);
 
         const idx = updated.findIndex((i) => String(i.id) === String(item.id) && i.variant === item.variant);
-        if (idx > -1 && Array.isArray(tiers) && tiers.length > 0) {
+        if (idx > -1 && typeof p.isPhysicalProduct === 'boolean' && updated[idx].isPhysicalProduct !== p.isPhysicalProduct) {
+          updated[idx] = { ...updated[idx], isPhysicalProduct: p.isPhysicalProduct };
+          hasUpdates = true;
+        }
+        const needsRepricing = idx > -1 && !(Number(updated[idx].basePrice) > 0) && rawBase > 0;
+        if (idx > -1 && ((Array.isArray(tiers) && tiers.length > 0) || needsRepricing)) {
           updated[idx] = {
             ...updated[idx],
-            tiers,
-            basePrice: updated[idx].basePrice || rawBase,
+            tiers: Array.isArray(tiers) ? tiers : [],
+            basePrice: Number(updated[idx].basePrice) > 0 ? updated[idx].basePrice : rawBase,
             pricing: p.pricing || updated[idx].pricing,
           };
           updated[idx].price = calculateTierUnitPrice(updated[idx], updated[idx].quantity);
@@ -138,11 +145,58 @@ export const enrichCartItemsWithTiers = async () => {
   }
 };
 
+/**
+ * Re-reads each cart item's "Physical product" setting from the shop, so a product the admin
+ * later marks digital (or physical) gets the right minimum-order rule in carts saved earlier.
+ * Runs once per page load; network failures leave the saved value as it is.
+ */
+let physicalFlagsRefreshed = false;
+export const refreshCartItemPhysicalFlags = async () => {
+  if (typeof window === 'undefined' || physicalFlagsRefreshed) return;
+  physicalFlagsRefreshed = true;
+  const items = cartItems.get();
+  if (!Array.isArray(items) || items.length === 0) return;
+  const headers = { 'Content-Type': 'application/json', ...getAuthHeaders() };
+  const flags = new Map();
+  await Promise.all(
+    [...new Set(items.map((i) => String(i.id)))].map(async (id) => {
+      const item = items.find((i) => String(i.id) === id);
+      try {
+        const res = await fetch(`${API_URL}/api/shop/products/${item.slug || item.id}`, { headers });
+        if (!res.ok) return;
+        const json = await res.json();
+        const p = json.data || json;
+        if (typeof p?.isPhysicalProduct === 'boolean') flags.set(id, p.isPhysicalProduct);
+      } catch (e) {
+        // offline: keep the saved value
+      }
+    })
+  );
+  if (flags.size === 0) return;
+  let changed = false;
+  const updated = cartItems.get().map((i) => {
+    const flag = flags.get(String(i.id));
+    if (typeof flag !== 'boolean' || i.isPhysicalProduct === flag) return i;
+    changed = true;
+    return { ...i, isPhysicalProduct: flag };
+  });
+  if (changed) cartItems.set(updated);
+};
+
 if (typeof window !== 'undefined') {
   setTimeout(() => {
     enrichCartItemsWithTiers();
+    refreshCartItemPhysicalFlags();
   }, 100);
 }
+
+/**
+ * The minimum order applies only when the cart has a physical product. Digital products
+ * (software, licences: "Physical product" switched off) can be bought on their own.
+ * Items saved before this flag existed count as physical until they are refreshed.
+ */
+export const needsMinimumOrder = (items) =>
+  Array.isArray(items) && items.some((i) => i && i.isPhysicalProduct !== false);
 
 // Computed total count of items in cart
 export const cartItemCount = computed(cartItems, (items) => {
@@ -171,7 +225,25 @@ export const getAvailableStock = (product) => {
 };
 
 // Add item to cart with strict inventory/stock limit checks
-export const addToCart = (product, quantity = 1, selectedVariant = null) => {
+const isAdminSession = () => {
+  if (typeof window === 'undefined') return false;
+  try {
+    const user = JSON.parse(localStorage.getItem('tradelogix_user') || 'null');
+    return Boolean(user?.isLoggedIn) && String(user?.role || '').toLowerCase() === 'admin';
+  } catch (e) {
+    return false;
+  }
+};
+
+export const addToCart = (product, quantity = 1, selectedVariant = null, { silent = false } = {}) => {
+  // silent: no toasts, notices or drawer (used when adding the products an admin put in the cart)
+  const say = silent ? { error() {}, warning() {}, success() {} } : toast;
+  // Every add-to-cart button comes through here. The server refuses admin orders too.
+  if (isAdminSession()) {
+    say.error("Admin accounts can't place orders.", { id: 'admin-no-orders' });
+    return false;
+  }
+
   const variantVal = selectedVariant || product.variant || product.variants?.[0] || 'Default';
   const currentItems = cartItems.get();
   
@@ -183,9 +255,9 @@ export const addToCart = (product, quantity = 1, selectedVariant = null) => {
 
   // Out of stock guard
   if (maxStock <= 0) {
-    toast.error(`"${product.name}" is currently out of stock.`);
-    cartNotification.set(`"${product.name}" is currently out of stock.`);
-    setTimeout(() => cartNotification.set(null), 3500);
+    say.error(`"${product.name}" is currently out of stock.`);
+    if (!silent) cartNotification.set(`"${product.name}" is currently out of stock.`);
+    if (!silent) setTimeout(() => cartNotification.set(null), 3500);
     return false;
   }
 
@@ -199,16 +271,25 @@ export const addToCart = (product, quantity = 1, selectedVariant = null) => {
     ? product.tiers
     : (product.pricing?.tiers || []);
 
+  // Never add an item without a real price (the API withholds prices until the session is valid)
+  if (!(basePrice > 0) && !(parseFloat(product.price) > 0)) {
+    const msg = `The price for "${product.name}" is still loading. Please try again in a moment.`;
+    say.error(msg);
+    if (!silent) cartNotification.set(msg);
+    if (!silent) setTimeout(() => cartNotification.set(null), 3500);
+    return false;
+  }
+
   if (existingIndex > -1) {
     const updated = [...currentItems];
     const currentQty = updated[existingIndex].quantity;
     const remainingAllowed = Math.max(0, maxStock - currentQty);
 
     if (remainingAllowed <= 0) {
-      toast.warning(`Cannot add more. All ${maxStock} available unit(s) of "${product.name}" are already in your cart.`);
-      cartNotification.set(`Cannot add more. All ${maxStock} available unit(s) of "${product.name}" are already in your cart.`);
-      setTimeout(() => cartNotification.set(null), 3500);
-      isCartOpen.set(true);
+      say.warning(`Cannot add more. All ${maxStock} available unit(s) of "${product.name}" are already in your cart.`);
+      if (!silent) cartNotification.set(`Cannot add more. All ${maxStock} available unit(s) of "${product.name}" are already in your cart.`);
+      if (!silent) setTimeout(() => cartNotification.set(null), 3500);
+      if (!silent) isCartOpen.set(true);
       return false;
     }
 
@@ -216,6 +297,7 @@ export const addToCart = (product, quantity = 1, selectedVariant = null) => {
     const newQty = currentQty + addQty;
     updated[existingIndex].quantity = newQty;
     updated[existingIndex].stockCount = maxStock;
+    if (typeof product.isPhysicalProduct === 'boolean') updated[existingIndex].isPhysicalProduct = product.isPhysicalProduct;
     
     const existingTiers = (tiers && tiers.length > 0)
       ? tiers
@@ -243,9 +325,9 @@ export const addToCart = (product, quantity = 1, selectedVariant = null) => {
     cartItems.set(updated);
 
     if (quantity > remainingAllowed) {
-      toast.warning(`Added ${addQty} unit(s). Maximum available stock (${maxStock}) reached.`);
+      say.warning(`Added ${addQty} unit(s). Maximum available stock (${maxStock}) reached.`);
     } else {
-      toast.success(`Added "${product.name}" to your cart.`);
+      say.success(`Added "${product.name}" to your cart.`);
     }
   } else {
     const finalQty = Math.min(quantity, maxStock);
@@ -266,18 +348,19 @@ export const addToCart = (product, quantity = 1, selectedVariant = null) => {
         variant: variantVal,
         quantity: finalQty,
         stockCount: maxStock,
+        isPhysicalProduct: product.isPhysicalProduct !== false,
       },
     ]);
 
     if (quantity > maxStock) {
-      toast.warning(`Added ${finalQty} unit(s) of "${product.name}". Only ${maxStock} unit(s) in stock.`);
+      say.warning(`Added ${finalQty} unit(s) of "${product.name}". Only ${maxStock} unit(s) in stock.`);
     } else {
-      toast.success(`Added "${product.name}" to your cart.`);
+      say.success(`Added "${product.name}" to your cart.`);
     }
   }
 
   // Automatically open cart drawer
-  isCartOpen.set(true);
+  if (!silent) isCartOpen.set(true);
   return true;
 };
 
@@ -368,3 +451,193 @@ export const toggleCart = (openState) => {
     isCartOpen.set(!isCartOpen.get());
   }
 };
+
+// ─── Cart sync across devices ─────────────────────────────────────────────────
+// A signed-in buyer has one cart on the server (/api/cart), shared with the mobile app. This browser
+// keeps its local copy (prices, tiers, images) and syncs ids, variants and quantities:
+//   - sign-in: the local cart is merged into the saved one (same product: the larger quantity wins)
+//   - page load / tab shown again: the saved cart is loaded (after sending any unsent change)
+//   - every change: the whole cart is sent, 600 ms after the last change (last write wins)
+//   - sign-out: the local cart is cleared; it stays saved on the account
+// Guests and admins keep a local-only cart. Failed syncs never block the cart; they retry later.
+
+const SYNC_DELAY_MS = 600;
+const DIRTY_KEY = 'tradelogix_cart_unsynced';
+// The account this browser's cart was last synced with. Without it (first sync, or carts kept from
+// before sync existed) the local cart is merged in rather than replaced by the saved one.
+const SYNCED_USER_KEY = 'tradelogix_cart_synced_user';
+
+const syncUser = () => {
+  const u = userStore.get();
+  return u?.isLoggedIn && u.accessToken && String(u.role || '').toLowerCase() === 'customer' ? u : null;
+};
+
+const cartLines = (items) =>
+  (items || []).map((i) => ({ productId: String(i.id), variant: i.variant || 'Default', quantity: Number(i.quantity) || 0 })).filter((l) => l.quantity > 0);
+
+const signature = (lines) =>
+  lines.map((l) => `${l.productId}::${l.variant}::${l.quantity}`).sort().join('|');
+
+let lastSyncedSignature = null;
+let syncTimer = null;
+
+const setDirty = (dirty) => {
+  try {
+    if (dirty) localStorage.setItem(DIRTY_KEY, '1');
+    else localStorage.removeItem(DIRTY_KEY);
+  } catch {}
+};
+const syncedUser = () => {
+  try {
+    return localStorage.getItem(SYNCED_USER_KEY);
+  } catch {
+    return null;
+  }
+};
+const setSyncedUser = (id) => {
+  try {
+    if (id) localStorage.setItem(SYNCED_USER_KEY, String(id));
+    else localStorage.removeItem(SYNCED_USER_KEY);
+  } catch {}
+};
+const isDirty = () => {
+  try {
+    return localStorage.getItem(DIRTY_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
+const cartApi = async (method, path, lines) => {
+  const res = await fetchWithAuth(`${API_URL}/api/cart${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    ...(lines ? { body: JSON.stringify({ items: lines }) } : {}),
+  });
+  if (!res.ok) throw new Error(`Cart sync failed (${res.status})`);
+  const json = await res.json();
+  return json?.data || json;
+};
+
+/** Puts the saved cart in this browser, keeping the local product details where it already has them */
+const applyServerCart = (saved) => {
+  const lines = Array.isArray(saved?.items) ? saved.items : [];
+  const local = cartItems.get();
+  const next = lines.map((l) => {
+    const existing = local.find((i) => String(i.id) === String(l.productId) && (i.variant || 'Default') === l.variant);
+    if (existing) {
+      const withQty = { ...existing, quantity: l.quantity };
+      return { ...withQty, price: calculateTierUnitPrice(withQty, l.quantity) };
+    }
+    // Added on another device: priced and completed by enrichCartItemsWithTiers below
+    return {
+      id: l.productId,
+      name: l.name,
+      slug: l.slug,
+      basePrice: 0,
+      price: 0,
+      tiers: [],
+      pricing: null,
+      image: l.image || '/placeholder-product.svg',
+      featuredImage: l.image || '/placeholder-product.svg',
+      variant: l.variant || 'Default',
+      quantity: l.quantity,
+    };
+  });
+  lastSyncedSignature = signature(cartLines(next));
+  setDirty(false);
+  setSyncedUser(syncUser()?.id);
+  cartItems.set(next);
+  if (next.some((i) => !(Number(i.price) > 0))) enrichCartItemsWithTiers();
+};
+
+const pushCart = async () => {
+  clearTimeout(syncTimer);
+  syncTimer = null;
+  if (!syncUser()) return;
+  const lines = cartLines(cartItems.get());
+  const sig = signature(lines);
+  try {
+    await cartApi('PUT', '', lines);
+    lastSyncedSignature = sig;
+    // A change made while this request was in flight is sent by its own timer
+    if (signature(cartLines(cartItems.get())) === sig) setDirty(false);
+  } catch {
+    setDirty(true); // offline or server error: retried on the next change, page load or tab focus
+  }
+};
+
+/** Loads the saved cart, sending this browser's unsent change first */
+export const pullCart = async () => {
+  const user = syncUser();
+  if (!user) return;
+  if (syncedUser() !== String(user.id)) return mergeCartOnSignIn();
+  try {
+    if (syncTimer || isDirty()) await pushCart();
+    if (isDirty()) return; // still offline: keep the local cart
+    applyServerCart(await cartApi('GET', ''));
+  } catch {
+    // offline: keep the local cart
+  }
+};
+
+const mergeCartOnSignIn = async () => {
+  if (!syncUser()) return;
+  try {
+    applyServerCart(await cartApi('POST', '/merge', cartLines(cartItems.get())));
+  } catch {
+    setDirty(true); // sent with the next sync instead
+  }
+};
+
+if (typeof window !== 'undefined') {
+  // The cart loaded from localStorage counts as synced unless a change was left unsent
+  if (!isDirty()) lastSyncedSignature = signature(cartLines(cartItems.get()));
+
+  // Every change by this browser is sent (changes that came from the server match lastSyncedSignature)
+  cartItems.subscribe((items) => {
+    if (!syncUser()) return;
+    if (signature(cartLines(items)) === lastSyncedSignature) return;
+    setDirty(true);
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(pushCart, SYNC_DELAY_MS);
+  });
+
+  // Sign-out: send the last change while the session is still valid, then forget the local cart
+  onBeforeLogout(() => {
+    const user = syncUser();
+    if (!user || !syncTimer) return;
+    clearTimeout(syncTimer);
+    syncTimer = null;
+    try {
+      fetch(`${API_URL}/api/cart`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+        body: JSON.stringify({ items: cartLines(cartItems.get()) }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  });
+
+  let wasCustomer = Boolean(syncUser());
+  userStore.subscribe((user) => {
+    const isCustomer = Boolean(syncUser());
+    const signedOut = !user?.isLoggedIn;
+    if (isCustomer && !wasCustomer) mergeCartOnSignIn();
+    if (signedOut && wasCustomer) {
+      clearTimeout(syncTimer);
+      syncTimer = null;
+      lastSyncedSignature = signature([]);
+      setDirty(false);
+      setSyncedUser(null);
+      cartItems.set([]);
+      isCartOpen.set(false);
+    }
+    wasCustomer = isCustomer;
+  });
+
+  if (wasCustomer) setTimeout(pullCart, 0);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') pullCart();
+  });
+}

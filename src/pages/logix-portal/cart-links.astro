@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import CartLinks from '../../components/react/CartLinks.jsx';
+---
+
+<AdminLayout
+  title="Cart Links | TradeLogix Studio"
+  headerTitle="Cart Links"
+  headerSubtitle="Pick products for a customer and share a link that fills their cart and opens checkout"
+>
+  <CartLinks client:load />
+</AdminLayout>

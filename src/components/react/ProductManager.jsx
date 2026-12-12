@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { confirmDialog } from '../../utils/dialogs.js';
+import { apiDelete } from '../../utils/apiDelete.js';
 import { userStore } from '../../store/authStore.js';
 import {
   Upload, Search, PackageCheck, AlertTriangle, RefreshCw,
   Layers, HardDrive, CheckCircle2, ChevronDown, ChevronUp, FileCode,
-  Plus, Edit2, Trash2
+  Plus, Edit2, Trash2, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight
 } from 'lucide-react';
 import { getMockProducts, saveMockProduct, deleteMockProduct } from '../../utils/mockDb.js';
 
@@ -37,7 +38,7 @@ export default function ProductManager() {
     setError(null);
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/products`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/products`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (res.ok) {
@@ -157,9 +158,21 @@ export default function ProductManager() {
 
   // Filter products by search query
   const filtered = productList.filter((p) =>
-    p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    p.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    p.sku?.toLowerCase().includes(searchQuery.toLowerCase()) ||
     p.description?.toLowerCase().includes(searchQuery.toLowerCase())
   );
+
+  // Pagination States
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const paginatedProducts = filtered.slice((page - 1) * pageSize, page * pageSize);
 
   // Compute analytics
   const totalProducts = productList.length;
@@ -221,7 +234,7 @@ export default function ProductManager() {
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
           <a
-            href="/admin/products/add"
+            href="/logix-portal/products/add"
             className="flex-1 sm:flex-initial px-4 py-2 bg-brand-600 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1.5 hover:opacity-90 text-center"
           >
             <Plus className="w-4 h-4" /> Add Product
@@ -279,8 +292,9 @@ export default function ProductManager() {
             <div className="text-[11px] max-w-sm text-slate-400">The product catalog is empty. Create a product using the button above or drop a JSON file to sync.</div>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200 uppercase tracking-wider">
                 <tr>
                   <th className="p-4 pl-6">Product</th>
@@ -291,7 +305,7 @@ export default function ProductManager() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((product) => {
+                {paginatedProducts.map((product) => {
                   const isExpanded = expandedProduct === product.id;
                   const cfg = product.pricingConfigurations?.[0];
                   
@@ -348,7 +362,7 @@ export default function ProductManager() {
                         </td>
                         <td className="p-4 pr-6 text-right flex items-center justify-end gap-2 h-16">
                           <a
-                            href={`/admin/products/edit/${product.id}`}
+                            href={`/logix-portal/products/edit/${product.id}`}
                             className="p-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 hover:text-slate-900 hover:border-brand-500 transition-all flex items-center gap-1 text-[10px] font-bold text-center"
                             title="Edit Product"
                           >
@@ -367,13 +381,10 @@ export default function ProductManager() {
                               if (!ok) return;
 
                               try {
-                                const token = getAuthToken();
-                                await fetch(`${API_URL}/api/admin/products/${product.id}`, {
-                                  method: 'DELETE',
-                                  headers: token ? { Authorization: `Bearer ${token}` } : {},
-                                });
-                              } catch {
-                                // fallback
+                                await apiDelete(`${API_URL}/api/logix-portal/products/${product.id}`, getAuthToken());
+                              } catch (err) {
+                                toast.error(err.message);
+                                return;
                               }
                               deleteMockProduct(product.id);
                               setProductList(prev => prev.filter(p => p.id !== product.id));
@@ -474,7 +485,79 @@ export default function ProductManager() {
               </tbody>
             </table>
           </div>
-        )}
+
+          {/* Pagination Toolbar */}
+          <div className="p-4 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-medium">
+              <div>
+                Showing{' '}
+                <span className="font-bold text-slate-900">
+                  {filtered.length === 0 ? 0 : (page - 1) * pageSize + 1}
+                </span>{' '}
+                to{' '}
+                <span className="font-bold text-slate-900">
+                  {Math.min(page * pageSize, filtered.length)}
+                </span>{' '}
+                of <span className="font-bold text-slate-900">{filtered.length}</span> products
+              </div>
+              <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
+                <span className="text-[11px] text-slate-400">Rows:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer focus:outline-none focus:border-brand-500"
+                >
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setPage(1)}
+                disabled={page <= 1}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="First Page"
+              >
+                <ChevronsLeft className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="Previous Page"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="text-xs font-semibold text-slate-700 px-2 select-none">
+                Page {page} of {totalPages}
+              </div>
+              <button
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page >= totalPages}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="Next Page"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setPage(totalPages)}
+                disabled={page >= totalPages}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="Last Page"
+              >
+                <ChevronsRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </>
+      )}
       </div>
     </div>
   );

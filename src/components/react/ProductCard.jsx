@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import AddToCartButton from './AddToCartButton.jsx';
 import { formatPrice } from '../../utils/formatters.js';
 import { useStore } from '@nanostores/react';
@@ -25,8 +25,8 @@ export const ProductCardSkeleton = () => {
     <div className="glass-panel rounded-3xl p-4 flex flex-col justify-between border border-slate-200/80 bg-white/90 shadow-sm animate-pulse">
       <div>
         {/* Skeleton Image */}
-        <div className="w-full h-52 rounded-2xl bg-slate-200/70 mb-4" />
-        
+        <div className="w-full aspect-[4/3] rounded-2xl bg-slate-200/70 mb-4" />
+
         {/* Skeleton Category */}
         <div className="flex items-center justify-between mb-2">
           <div className="h-3 w-20 bg-slate-200 rounded" />
@@ -67,14 +67,15 @@ class CardErrorBoundary extends React.Component {
   }
 }
 
-function ProductCardInner({ product }) {
+function ProductCardInner({ product, hydrated = true }) {
   if (!product || typeof product !== 'object') {
     return null;
   }
 
   const defaultFallbackImage = '/placeholder-product.svg';
   const user = useStore(userStore);
-  const isLoggedIn = user?.isLoggedIn;
+  // Signed-in state comes from localStorage (unknown to the server): only apply it after hydration
+  const isLoggedIn = hydrated && user?.isLoggedIn;
 
   const displayImage = product.featuredImage || product.image || (Array.isArray(product.images) && product.images[0]) || defaultFallbackImage;
 
@@ -97,6 +98,7 @@ function ProductCardInner({ product }) {
     : (typeof product.title === 'string' ? product.title : (typeof product.name?.name === 'string' ? product.name.name : 'Hardware Unit'));
 
   const displaySlug = product.slug || product.id || '';
+  const isInStock = product.inStock !== false && (typeof product.stockCount !== 'number' || product.stockCount > 0);
   const displayBadge = typeof product.badge === 'string' ? product.badge : (typeof product.badge?.name === 'string' ? product.badge.name : null);
   const numPrice = typeof product.price === 'number' ? product.price : parseFloat(product.price) || 0;
   const numOriginalPrice = typeof product.originalPrice === 'number'
@@ -106,17 +108,18 @@ function ProductCardInner({ product }) {
     ? Math.round(((numOriginalPrice - numPrice) / numOriginalPrice) * 100)
     : 0;
 
-  const loginRedirect = typeof window !== 'undefined'
+  // Same value on server and first client render; the current page is used once hydrated
+  const loginRedirect = hydrated && typeof window !== 'undefined'
     ? (window.location.pathname + window.location.search)
     : (displaySlug ? `/shop/${displaySlug}` : '/login');
 
   return (
-    <div className="glass-panel glass-panel-hover rounded-2xl sm:rounded-3xl p-3 sm:p-4 flex flex-col justify-between group border border-slate-200/80 bg-white/90 shadow-sm hover:shadow-xl hover:shadow-slate-200/50 transition-all duration-300">
+    <div className="glass-panel glass-panel-hover rounded-3xl p-4 flex flex-col justify-between group border border-slate-200/80 bg-white/90 shadow-sm hover:shadow-xl hover:shadow-slate-200/50 transition-all duration-300">
       <div>
         {/* Product Image Container with High-Contrast Badge & Discount Badge */}
         <a
           href={`/shop/${displaySlug}`}
-          className="block relative overflow-hidden rounded-xl sm:rounded-2xl mb-2.5 sm:mb-4 bg-slate-50 group"
+          className="block relative overflow-hidden rounded-2xl mb-4 bg-slate-50 group"
         >
           {displayBadge && (
             <span
@@ -138,33 +141,49 @@ function ProductCardInner({ product }) {
             src={displayImage}
             alt={displayName}
             fallback={defaultFallbackImage}
-            className="w-full h-36 sm:h-52 object-contain sm:object-cover group-hover:scale-105 transition-transform duration-500"
+            className="w-full aspect-[4/3] object-contain p-4 mix-blend-multiply group-hover:scale-105 transition-transform duration-500"
           />
         </a>
 
-        {/* Product Category */}
-        <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-          <span className="font-semibold text-brand-600 uppercase tracking-wider text-[9px] sm:text-[10px] truncate max-w-[150px]">
+        {/* Product Category & Stock Status */}
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mb-1">
+          <span className="font-semibold text-brand-600 uppercase tracking-wider text-[11px] sm:text-[10px] truncate min-w-0">
             {displayCategory}
+          </span>
+          <span
+            className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-bold uppercase tracking-wider border ${
+              isInStock ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${isInStock ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+            {isInStock ? 'In Stock' : 'Out of Stock'}
           </span>
         </div>
 
         {/* Product Title */}
         <a href={`/shop/${displaySlug}`} className="block group-hover:text-brand-600 transition-colors">
-          <h3 className="font-display font-semibold text-xs sm:text-base text-slate-900 line-clamp-2 sm:line-clamp-1 mb-1.5 sm:mb-2 leading-snug">
+          <h3 className="font-display font-semibold text-base text-slate-900 mb-2 ">
             {displayName}
           </h3>
         </a>
       </div>
 
       {/* Product Price & Add to Cart Action */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 pt-2.5 sm:pt-4 border-t border-slate-100 mt-2 w-full">
-        {isLoggedIn ? (
+      <div className="flex flex-row items-center justify-between gap-2 pt-4 border-t border-slate-100 mt-2 w-full">
+        {isLoggedIn && (product.price === null || product.price === undefined) && product.priceUnavailable ? (
+          <span className="text-xs font-semibold text-slate-500">Price unavailable — refresh the page</span>
+        ) : isLoggedIn && (product.price === null || product.price === undefined) ? (
+          // Signed-in buyer whose price is still loading (card came from anonymous server-rendered data)
+          <div className="flex items-center justify-between w-full gap-2" aria-busy="true">
+            <span className="h-6 w-24 rounded-lg bg-slate-100 animate-pulse" />
+            <span className="h-9 w-24 rounded-xl bg-slate-100 animate-pulse" />
+          </div>
+        ) : isLoggedIn ? (
           <>
-            <div className="flex items-baseline gap-1.5 flex-wrap">
-              <span className="text-sm sm:text-lg font-extrabold font-display text-slate-900">{formatPrice(product.price ?? 0)}</span>
+            <div className="flex items-baseline gap-1.5 flex-wrap min-w-0">
+              <span className="text-xl sm:text-lg font-extrabold font-display text-slate-900">{formatPrice(product.price)}</span>
               {product.originalPrice != null && product.originalPrice !== product.price && (
-                <span className="text-[10px] sm:text-xs text-slate-400 line-through">
+                <span className="text-xs text-slate-400 line-through">
                   {formatPrice(product.originalPrice)}
                 </span>
               )}
@@ -196,10 +215,48 @@ function ProductCardInner({ product }) {
   );
 }
 
+const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
+
+/**
+ * The public catalogue API omits wholesale prices for anonymous requests, so cards rendered from
+ * anonymous (server-side) data have no price. For a signed-in buyer, load this product's price for
+ * their own price group (auth header added by the global API fetch wrapper; responses are cached).
+ */
+function useViewerPricing(product) {
+  const user = useStore(userStore);
+  const [pricing, setPricing] = useState(null);
+  const slug = product?.slug || product?.id;
+  const needsPricing = Boolean(user?.isLoggedIn && slug && (product?.price === null || product?.price === undefined));
+
+  useEffect(() => {
+    if (!needsPricing) return;
+    let cancelled = false;
+    fetch(`${API_URL}/api/shop/products/${encodeURIComponent(slug)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        const d = json?.data || json;
+        if (cancelled) return;
+        if (d && d.price !== null && d.price !== undefined) {
+          setPricing({ price: d.price, originalPrice: d.originalPrice, pricing: d.pricing });
+        } else {
+          // Finished without a price: stop the loader rather than spinning forever
+          setPricing({ priceUnavailable: true });
+        }
+      })
+      .catch(() => { if (!cancelled) setPricing({ priceUnavailable: true }); });
+    return () => { cancelled = true; };
+  }, [needsPricing, slug, user?.accessToken]);
+
+  return pricing && product ? { ...product, ...pricing } : product;
+}
+
 export default function ProductCard(props) {
+  const product = useViewerPricing(props.product);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => { setHydrated(true); }, []);
   return (
     <CardErrorBoundary>
-      <ProductCardInner {...props} />
+      <ProductCardInner {...props} product={product} hydrated={hydrated} />
     </CardErrorBoundary>
   );
 }

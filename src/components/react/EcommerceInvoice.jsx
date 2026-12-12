@@ -15,8 +15,12 @@ import {
   fetchPlatformSettingsApi,
   DEFAULT_PLATFORM_SETTINGS,
 } from '../../services/platformSettingsService.js';
+import { fetchPaymentSettingsApi } from '../../services/paymentSettingsService.js';
 
 import { getFullInvoiceUrl } from '../../utils/invoiceUtils.js';
+import { formatIndianPhone } from '../../utils/phone.js';
+import { getPaymentFeeLabel } from '../../utils/paymentFee.js';
+import { getPlatformName } from '../../utils/brand.js';
 
 // Number to Words Converter (Indian Numbering Format)
 function numberToWords(num) {
@@ -64,6 +68,7 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
   const [order, setOrder] = useState(initialOrder);
   const [loading, setLoading] = useState(!initialOrder && !!orderId);
   const [platformSettings, setPlatformSettings] = useState(DEFAULT_PLATFORM_SETTINGS);
+  const [bankDetails, setBankDetails] = useState(null);
 
   useEffect(() => {
     async function loadData() {
@@ -73,6 +78,12 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
         if (pSettings) setPlatformSettings(pSettings);
       } catch (err) {
         console.warn('Failed to load platform settings for invoice', err);
+      }
+      // Bank details for NEFT/RTGS orders come from Admin → Payment Settings
+      try {
+        setBankDetails(await fetchPaymentSettingsApi());
+      } catch (err) {
+        console.warn('Failed to load payment settings for invoice', err);
       }
 
       if (initialOrder) {
@@ -270,7 +281,9 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
   const totalGst = totalCgst + totalSgst;
   const discountAmount = parseFloat(invoiceData.discountAmount || 0);
   const shippingCharge = parseFloat(invoiceData.shippingCharge || 0);
-  const grandTotal = Math.max(0, totalTaxableValue + totalGst - discountAmount + shippingCharge);
+  // "Pay by Card" surcharge, charged on top of the goods total
+  const paymentFee = parseFloat(invoiceData.paymentFee || 0) || 0;
+  const grandTotal = Math.max(0, totalTaxableValue + totalGst - discountAmount + shippingCharge) + paymentFee;
 
   const invoiceNumber = invoiceData.invoiceNumber || `TLX-INV-${(invoiceData.id || '').replace(/\D/g, '').slice(-5) || '20261'}`;
   const invoiceDate = invoiceData.createdAt ? new Date(invoiceData.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '05 Sep 2026';
@@ -415,7 +428,7 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
               {platformSettings?.companyLogo ? (
                 <img
                   src={platformSettings.companyLogo}
-                  alt={`${platformSettings.companyName || 'TradeLogix'} Logo`}
+                  alt={`${getPlatformName()} Logo`}
                   className="h-9 sm:h-10 w-auto max-w-[170px] object-contain rounded-lg"
                   onError={(e) => {
                     e.currentTarget.style.display = 'none';
@@ -426,11 +439,11 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
               ) : null}
               <div id="invoice-logo-fallback" className={`${platformSettings?.companyLogo ? 'hidden' : 'flex'} items-center gap-2`}>
                 <div className="w-8 h-8 rounded-lg gradient-brand flex items-center justify-center text-white font-black text-base shadow-sm">
-                  {(platformSettings?.companyName || 'TL').slice(0, 2).toUpperCase()}
+                  {getPlatformName().slice(0, 2).toUpperCase()}
                 </div>
                 <div>
                   <span className="font-display font-black text-xl tracking-tight text-slate-900">
-                    {platformSettings?.companyName || 'TradeLogix'}
+                    {getPlatformName()}
                   </span>
                   <span className="block text-[9px] font-bold text-slate-400 tracking-wider uppercase">
                     Enterprise B2B Commerce & Distribution
@@ -440,11 +453,19 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
             </div>
 
             <div className="text-[11px] text-slate-600 space-y-0.5 leading-tight pt-0.5">
-              <p className="font-bold text-slate-800">{platformSettings?.companyName || 'TradeLogix Solutions Private Limited'}</p>
-              <p className="whitespace-pre-line">{platformSettings?.companyAddress || '804, Prime Corporate Park, Marol, Andheri East, Mumbai - 400059'}</p>
-              <p className="text-[10px]">
-                <strong className="text-slate-800">GSTIN:</strong> {platformSettings?.gstin || '27AAACT9921M1ZT'} | <strong className="text-slate-800">PAN:</strong> {platformSettings?.panNumber || 'AAACT9921M'} | Email: {platformSettings?.companyEmail || 'accounts@tradelogix.in'}
-              </p>
+              {platformSettings?.companyName && <p className="font-bold text-slate-800">{platformSettings.companyName}</p>}
+              {platformSettings?.companyAddress && <p className="whitespace-pre-line">{platformSettings.companyAddress}</p>}
+              {(platformSettings?.gstin || platformSettings?.panNumber || platformSettings?.companyEmail) && (
+                <p className="text-[10px]">
+                  {[
+                    platformSettings?.gstin && <span key="gstin"><strong className="text-slate-800">GSTIN:</strong> {platformSettings.gstin}</span>,
+                    platformSettings?.panNumber && <span key="pan"><strong className="text-slate-800">PAN:</strong> {platformSettings.panNumber}</span>,
+                    platformSettings?.companyEmail && <span key="email">Email: {platformSettings.companyEmail}</span>,
+                  ]
+                    .filter(Boolean)
+                    .reduce((acc, el, i) => (i === 0 ? [el] : [...acc, ' | ', el]), [])}
+                </p>
+              )}
             </div>
           </div>
 
@@ -528,12 +549,14 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
                   <span className="font-mono font-bold">{invoiceData.billingAddress?.pincode || invoiceData.shippingAddress?.pincode}</span>
                 </p>
                 <div className="pt-1 text-[10px] space-y-0.5 border-t border-slate-200/60 mt-1">
+                  {invoiceData.gstin && (
+                    <p>
+                      <strong className="text-slate-900">GSTIN / UIN:</strong>{' '}
+                      <span className="font-mono font-bold text-slate-800">{invoiceData.gstin}</span>
+                    </p>
+                  )}
                   <p>
-                    <strong className="text-slate-900">GSTIN / UIN:</strong>{' '}
-                    <span className="font-mono font-bold text-slate-800">{invoiceData.gstin || '27AABCT3518Q1ZK (Verified)'}</span>
-                  </p>
-                  <p>
-                    <strong className="text-slate-900">Contact:</strong> {invoiceData.customerName} ({invoiceData.customerMobile || invoiceData.billingAddress?.phone})
+                    <strong className="text-slate-900">Contact:</strong> {invoiceData.customerName} ({formatIndianPhone(invoiceData.customerMobile || invoiceData.billingAddress?.phone)})
                   </p>
                   <p>
                     <strong className="text-slate-900">Email:</strong> {invoiceData.customerEmail || invoiceData.billingAddress?.email}
@@ -566,13 +589,13 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
                 </p>
                 <div className="pt-1 text-[10px] space-y-0.5 border-t border-slate-200/60 mt-1">
                   <p>
-                    <strong className="text-slate-900">Assigned Logistics:</strong> TradeLogix Express Cargo (Air/Surface)
+                    <strong className="text-slate-900">Assigned Logistics:</strong> {getPlatformName()} Express Cargo (Air/Surface)
                   </p>
                   <p>
                     <strong className="text-slate-900">Warehouse Dock:</strong> {invoiceData.warehouse || 'Mumbai Central Fulfillment Hub'}
                   </p>
                   <p>
-                    <strong className="text-slate-900">Receiver Phone:</strong> {invoiceData.shippingAddress?.phone || invoiceData.customerMobile}
+                    <strong className="text-slate-900">Receiver Phone:</strong> {formatIndianPhone(invoiceData.shippingAddress?.phone || invoiceData.customerMobile)}
                   </p>
                 </div>
               </div>
@@ -642,7 +665,7 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
             </div>
 
             {/* Bank Remittance Details (Only shown if payment method is Offline Bank Wire Transfer) */}
-            {isOfflineBankPayment && (
+            {isOfflineBankPayment && bankDetails?.bankAccountNumber && (
               <div className="p-2.5 rounded-lg border border-dashed border-slate-300 bg-white space-y-1.5 text-xs">
                 <div className="flex items-center justify-between pb-1 border-b border-slate-100">
                   <span className="font-bold text-slate-800 flex items-center gap-1 text-[10px] uppercase tracking-wider">
@@ -651,22 +674,28 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
                   <span className="text-[9px] font-bold text-slate-500">Corporate A/C</span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 text-[10px] text-slate-600 leading-tight pt-0.5">
-                  <div>
-                    <span className="text-slate-400 block text-[9px]">Bank Name:</span>
-                    <strong className="text-slate-800">HDFC Bank Limited</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[9px]">Account Name:</span>
-                    <strong className="text-slate-800">TradeLogix Solutions Pvt Ltd</strong>
-                  </div>
+                  {bankDetails.bankName && (
+                    <div>
+                      <span className="text-slate-400 block text-[9px]">Bank Name:</span>
+                      <strong className="text-slate-800">{bankDetails.bankName}</strong>
+                    </div>
+                  )}
+                  {bankDetails.bankBeneficiaryName && (
+                    <div>
+                      <span className="text-slate-400 block text-[9px]">Account Name:</span>
+                      <strong className="text-slate-800">{bankDetails.bankBeneficiaryName}</strong>
+                    </div>
+                  )}
                   <div>
                     <span className="text-slate-400 block text-[9px]">Account Number:</span>
-                    <strong className="font-mono text-slate-900">50200084920194</strong>
+                    <strong className="font-mono text-slate-900">{bankDetails.bankAccountNumber}</strong>
                   </div>
-                  <div>
-                    <span className="text-slate-400 block text-[9px]">IFSC Code:</span>
-                    <strong className="font-mono text-slate-900">HDFC0000240</strong>
-                  </div>
+                  {bankDetails.bankIfscCode && (
+                    <div>
+                      <span className="text-slate-400 block text-[9px]">IFSC Code:</span>
+                      <strong className="font-mono text-slate-900">{bankDetails.bankIfscCode}</strong>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -722,6 +751,13 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
                 </span>
               </div>
 
+              {paymentFee > 0 && (
+                <div className="flex items-center justify-between text-slate-600 text-[11px]">
+                  <span>{getPaymentFeeLabel(invoiceData.paymentMethod)}</span>
+                  <span className="font-semibold text-slate-800">{formatCurrency(paymentFee)}</span>
+                </div>
+              )}
+
               <div className="pt-2 border-t border-slate-300 flex items-center justify-between">
                 <div>
                   <span className="font-bold text-slate-900 text-xs block">Invoice Grand Total</span>
@@ -744,7 +780,7 @@ export default function EcommerceInvoice({ orderId, initialOrder = null, onBack 
               Terms & Conditions of Wholesale Sale
             </span>
             <p>
-              1. Goods once sold are eligible for return under TradeLogix B2B RMA policy within 7 working days. 2. Delayed payments subject to 18% p.a. interest. 3. Disputes subject to Mumbai, Maharashtra jurisdiction. 4. Digitally certified tax invoice eligible for 100% GST Input Tax Credit (ITC).
+              1. Goods once sold are eligible for return under {getPlatformName()} B2B RMA policy within 7 working days. 2. Delayed payments subject to 18% p.a. interest. 3. Disputes subject to Mumbai, Maharashtra jurisdiction. 4. Digitally certified tax invoice eligible for 100% GST Input Tax Credit (ITC).
             </p>
           </div>
         </div>

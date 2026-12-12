@@ -142,7 +142,8 @@ export default function NavbarSearch() {
               slug: p.slug || p.id,
               sku: p.sku || '',
               category: p.category || (p.categories && p.categories[0]?.name) || '',
-              price: parseFloat(p.price) || 0,
+              // null when the API withholds prices (visitor not signed in)
+              price: p.price === null || p.price === undefined ? null : (parseFloat(p.price) || 0),
               inStock: p.inStock !== false && (p.stockCount === undefined || p.stockCount > 0),
               image: p.image || p.featuredImage || (p.images && p.images[0]) || '/placeholder-product.svg',
             }));
@@ -388,7 +389,11 @@ export default function NavbarSearch() {
                         </div>
                         <div className="text-right shrink-0">
                           <p className="text-xs font-bold text-slate-900">
-                            ₹{prod.price.toLocaleString('en-IN')}
+                            {prod.price === null ? (
+                              <span className="font-semibold text-brand-600">Sign in for price</span>
+                            ) : (
+                              <>₹{prod.price.toLocaleString('en-IN')}</>
+                            )}
                           </p>
                           <span
                             className={`inline-block text-[9px] font-semibold px-1.5 py-0.2 rounded ${

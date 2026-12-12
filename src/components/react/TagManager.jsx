@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Trash2, Search, RefreshCw, Tag, X, Pencil } from 'lucide-react';
+import { Trash2, Search, RefreshCw, Tag, X, Pencil, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { toast } from 'sonner';
 import { getTags, saveTag, deleteTag, getMockProducts } from '../../utils/mockDb.js';
 import { userStore } from '../../store/authStore.js';
 import { confirmDialog } from '../../utils/dialogs.js';
+import { apiDelete, deleteEach } from '../../utils/apiDelete.js';
 
 const API_URL = import.meta.env.PUBLIC_API_URL || 'http://localhost:4000';
 
@@ -35,7 +36,7 @@ export default function TagManager() {
   const load = useCallback(async () => {
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/tags`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/tags`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (res.ok) {
@@ -87,7 +88,7 @@ export default function TagManager() {
 
     try {
       const token = getAuthToken();
-      await fetch(`${API_URL}/api/admin/tags`, {
+      await fetch(`${API_URL}/api/logix-portal/tags`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -134,7 +135,7 @@ export default function TagManager() {
 
     try {
       const token = getAuthToken();
-      await fetch(`${API_URL}/api/admin/tags/${editModal.id}`, {
+      await fetch(`${API_URL}/api/logix-portal/tags/${editModal.id}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -162,13 +163,11 @@ export default function TagManager() {
     });
     if (!ok) return;
     try {
-      const token = getAuthToken();
-      await fetch(`${API_URL}/api/admin/tags/${tagId}`, {
-        method: 'DELETE',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-    } catch {
-      // fallback
+      await apiDelete(`${API_URL}/api/logix-portal/tags/${tagId}`, getAuthToken());
+    } catch (err) {
+      toast.error(err.message);
+      load();
+      return;
     }
     deleteTag(tagId);
     setSelected(prev => prev.filter(id => id !== tagId));
@@ -185,22 +184,14 @@ export default function TagManager() {
       icon: 'warning',
     });
     if (!ok) return;
-    for (const id of selected) {
-      try {
-        const token = getAuthToken();
-        await fetch(`${API_URL}/api/admin/tags/${id}`, {
-          method: 'DELETE',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-      } catch {
-        // fallback
-      }
+    const { deleted, failed, firstError } = await deleteEach(selected, async (id) => {
+      await apiDelete(`${API_URL}/api/logix-portal/tags/${id}`, getAuthToken());
       deleteTag(id);
-    }
-    const count = selected.length;
-    setSelected([]);
+    });
+    setSelected(failed);
     load();
-    toast.success(`${count} tags deleted`);
+    if (deleted.length) toast.success(`${deleted.length} tags deleted`);
+    if (failed.length) toast.error(`Could not delete ${failed.length}: ${firstError}`);
   };
 
   // ── Table helpers ─────────────────────────────────────────────────────────
@@ -208,6 +199,17 @@ export default function TagManager() {
     t.name.toLowerCase().includes(search.toLowerCase()) ||
     (t.slug || '').toLowerCase().includes(search.toLowerCase())
   );
+
+  // Pagination States
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const paginatedTags = filtered.slice((page - 1) * pageSize, page * pageSize);
 
   const toggleSelect = (id) =>
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
@@ -337,7 +339,7 @@ export default function TagManager() {
                     <td colSpan={6} className="px-4 py-12 text-center text-slate-400 text-xs">No tags found.</td>
                   </tr>
                 ) : (
-                  filtered.map((tag) => {
+                  paginatedTags.map((tag) => {
                     const count = typeof tag.count === 'number' ? tag.count : countForTag(tag);
                     const isChecked = selected.includes(tag.id);
                     return (
@@ -389,6 +391,76 @@ export default function TagManager() {
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Pagination Toolbar */}
+          <div className="p-4 border-t border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-medium">
+              <div>
+                Showing{' '}
+                <span className="font-bold text-slate-900">
+                  {filtered.length === 0 ? 0 : (page - 1) * pageSize + 1}
+                </span>{' '}
+                to{' '}
+                <span className="font-bold text-slate-900">
+                  {Math.min(page * pageSize, filtered.length)}
+                </span>{' '}
+                of <span className="font-bold text-slate-900">{filtered.length}</span> tags
+              </div>
+              <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
+                <span className="text-[11px] text-slate-400">Rows:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer focus:outline-none focus:border-brand-500"
+                >
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setPage(1)}
+                disabled={page <= 1}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="First Page"
+              >
+                <ChevronsLeft className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="Previous Page"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="text-xs font-semibold text-slate-700 px-2 select-none">
+                Page {page} of {totalPages}
+              </div>
+              <button
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page >= totalPages}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="Next Page"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setPage(totalPages)}
+                disabled={page >= totalPages}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-all cursor-pointer"
+                title="Last Page"
+              >
+                <ChevronsRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

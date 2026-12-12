@@ -4,6 +4,23 @@ import CheckoutStepper from '../components/react/CheckoutStepper.jsx';
 ---
 
 <ShopLayout title="Checkout | TradeLogix">
+  <!-- Orders require a customer login: signed-out visitors log in and come back, admins go to their panel -->
+  <script is:inline>
+    function checkCheckoutAuth() {
+      if (window.location.pathname.replace(/\/+$/, '') !== '/checkout') return;
+      var user = null;
+      try {
+        user = JSON.parse(localStorage.getItem('tradelogix_user') || 'null');
+      } catch (e) {}
+      if (!user || !user.isLoggedIn || !user.accessToken) {
+        window.location.replace('/login?redirect=' + encodeURIComponent('/checkout'));
+      } else if (String(user.role || '').toLowerCase() === 'admin') {
+        window.location.replace('/logix-portal');
+      }
+    }
+    checkCheckoutAuth();
+    document.addEventListener('astro:page-load', checkCheckoutAuth);
+  </script>
   <div class="min-h-screen bg-slate-50/50 py-6 sm:py-8">
     <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
       <!-- React Island: Multi-step Checkout Wizard -->

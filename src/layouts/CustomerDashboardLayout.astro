@@ -2,6 +2,7 @@
 import BaseLayout from './BaseLayout.astro';
 import CustomerDashboardSidebar from '../components/dashboard/CustomerDashboardSidebar.astro';
 import CustomerDashboardHeader from '../components/dashboard/CustomerDashboardHeader.astro';
+import MobileBottomNav from '../components/react/MobileBottomNav.jsx';
 
 export interface Props {
   title?: string;
@@ -37,7 +38,7 @@ const currentPath = Astro.url.pathname;
           return;
         }
         if (u?.role === 'Admin') {
-          window.location.replace('/admin');
+          window.location.replace('/logix-portal');
         }
       } catch (e) {
         window.location.replace('/login');
@@ -57,6 +58,8 @@ const currentPath = Astro.url.pathname;
       <main class="p-4 sm:p-6 lg:p-8 flex-1 overflow-y-auto min-w-0 w-full">
         <slot />
       </main>
+      <!-- Phones: app-style bottom tab bar -->
+      <MobileBottomNav client:load currentPath={currentPath} />
     </div>
   </div>
 </BaseLayout>

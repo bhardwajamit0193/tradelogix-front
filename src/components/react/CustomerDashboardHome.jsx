@@ -9,7 +9,6 @@ import {
 import {
   Package,
   Clock,
-  TrendingUp,
   MapPin,
   ArrowRight,
   Sparkles,
@@ -49,7 +48,6 @@ export default function CustomerDashboardHome() {
     loadData();
   }, [user]);
 
-  const totalSpent = orders.reduce((sum, o) => sum + (parseFloat(o.total || o.totalAmount || 0) || 0), 0);
   const pendingOrdersCount = orders.filter(
     (o) => (o.status || '').toLowerCase() === 'pending' || (o.paymentStatus || '').toLowerCase().includes('pending')
   ).length;
@@ -109,7 +107,7 @@ export default function CustomerDashboardHome() {
       </div>
 
       {/* KPI Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Card 1: Total Orders */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
@@ -133,23 +131,7 @@ export default function CustomerDashboardHome() {
           )}
         </div>
 
-        {/* Card 2: Total Spent */}
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Total Procurement</span>
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center text-emerald-600">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-slate-900">{formatPrice(totalSpent)}</span>
-          </div>
-          <p className="text-xs text-emerald-700 font-semibold flex items-center gap-1.5 pt-1 border-t border-slate-100">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> 18% GST Input Credit Available
-          </p>
-        </div>
-
-        {/* Card 3: Primary Delivery Address */}
+        {/* Card 2: Primary Delivery Address */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Primary Delivery Hub</span>
@@ -274,7 +256,7 @@ export default function CustomerDashboardHome() {
                     <td className="py-3.5 px-3 text-slate-700 font-medium">
                       {order.items?.length || order.itemsCount || 1} item(s)
                     </td>
-                    <td className="py-3.5 px-3 text-slate-600 font-medium">{order.paymentMethod || 'Razorpay'}</td>
+                    <td className="py-3.5 px-3 text-slate-600 font-medium">{order.paymentMethod === 'HDFC' ? 'HDFC Bank' : order.paymentMethod || 'Razorpay'}</td>
                     <td className="py-3.5 px-3">
                       <span
                         className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getStatusBadge(

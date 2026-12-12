@@ -4,6 +4,20 @@ import CartDrawer from '../components/react/CartDrawer.jsx';
 ---
 
 <ShopLayout title="Shopping Cart | TradeLogix Storefront">
+  <!-- Admins can't order, so they have no use for the cart -->
+  <script is:inline>
+    function checkCartAuth() {
+      if (window.location.pathname.replace(/\/+$/, '') !== '/cart') return;
+      try {
+        var user = JSON.parse(localStorage.getItem('tradelogix_user') || 'null');
+        if (user && user.isLoggedIn && String(user.role || '').toLowerCase() === 'admin') {
+          window.location.replace('/logix-portal');
+        }
+      } catch (e) {}
+    }
+    checkCartAuth();
+    document.addEventListener('astro:page-load', checkCartAuth);
+  </script>
   <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-8">
     <div class="text-center max-w-xl mx-auto space-y-3">
       <span class="px-3 py-1 rounded-full bg-brand-50 text-brand-700 text-xs font-bold uppercase tracking-wider border border-brand-200">

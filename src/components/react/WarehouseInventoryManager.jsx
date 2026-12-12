@@ -39,7 +39,7 @@ export default function WarehouseInventoryManager() {
     setIsLoading(true);
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/warehouses/inventory/all-products`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/warehouses/inventory/all-products`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
 
@@ -171,7 +171,7 @@ export default function WarehouseInventoryManager() {
 
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/warehouses/inventory/update-stock`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/warehouses/inventory/update-stock`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -240,7 +240,7 @@ export default function WarehouseInventoryManager() {
 
     try {
       const token = getAuthToken();
-      await fetch(`${API_URL}/api/admin/warehouses/inventory/bulk-update`, {
+      await fetch(`${API_URL}/api/logix-portal/warehouses/inventory/bulk-update`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -333,7 +333,7 @@ export default function WarehouseInventoryManager() {
           )}
 
           <a
-            href="/admin/warehouses"
+            href="/logix-portal/warehouses"
             className="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
           >
             <Building2 className="w-3.5 h-3.5" />
@@ -355,13 +355,13 @@ export default function WarehouseInventoryManager() {
       {/* Tabs / Sub-Navigation */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
         <a
-          href="/admin/warehouses"
+          href="/logix-portal/warehouses"
           className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
         >
           Warehouses Directory ({warehouses.length})
         </a>
         <a
-          href="/admin/warehouses/all-products"
+          href="/logix-portal/warehouses/all-products"
           className="px-4 py-2 rounded-xl text-xs font-bold bg-brand-50 text-brand-600 border border-brand-100 shadow-sm"
         >
           All Products Inventory ({products.length})
@@ -495,7 +495,7 @@ export default function WarehouseInventoryManager() {
                           </div>
                           <div className="space-y-0.5 min-w-0">
                             <a
-                              href={`/admin/products/add?id=${p.id}`}
+                              href={`/logix-portal/products/edit/${p.id}`}
                               className="font-bold text-slate-800 hover:text-brand-600 truncate block transition-colors"
                               title={p.name}
                             >

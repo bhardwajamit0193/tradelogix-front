@@ -25,17 +25,19 @@ export default defineConfig({
     }),
   ],
   image: {
-    domains: ['localhost', 'peachpuff-turkey-402264.hostingersite.com'],
+    domains: ['localhost', '127.0.0.1', 'peachpuff-turkey-402264.hostingersite.com', 'tradelogix.in'],
     remotePatterns: [
       { protocol: 'http', hostname: 'localhost' },
+      { protocol: 'http', hostname: '127.0.0.1' },
       { protocol: 'https', hostname: '**.hostingersite.com' },
+      { protocol: 'https', hostname: '**.tradelogix.in' },
+      { protocol: 'https', hostname: 'tradelogix.in' },
     ],
   },
   vite: {
     optimizeDeps: {
       include: [
         'react-country-state-city',
-        'react-phone-input-2',
         'lucide-react',
         '@nanostores/react',
         '@uppy/core',

@@ -8,9 +8,11 @@ import {
   collectPartialBalance,
   uploadOrderInvoicePdfApi,
   updateOrderInvoicePdfApi,
+  cancelOrderApi,
+  processRefundApi,
 } from '../../services/orderService.js';
 import { confirmDialog } from '../../utils/dialogs.js';
-import { formatPrice } from '../../utils/formatters.js';
+import { formatPrice, formatOrderDate } from '../../utils/formatters.js';
 import {
   ArrowLeft,
   Truck,
@@ -46,7 +48,38 @@ import {
   Upload,
 } from 'lucide-react';
 
-import { getFullInvoiceUrl } from '../../utils/invoiceUtils.js';
+import { getFullInvoiceUrl, openInvoicePdf } from '../../utils/invoiceUtils.js';
+import { formatIndianPhone } from '../../utils/phone.js';
+import { getPaymentFeeLabel } from '../../utils/paymentFee.js';
+import { getPlatformName } from '../../utils/brand.js';
+
+// Mirrors the backend's default refund: what the customer actually paid, based on payment evidence
+const estimatePaidAmount = (order) => {
+  if (!order) return 0;
+  const total = parseFloat(order.totalAmount || order.total || 0) || 0;
+  if (order.isPartialBalanceCollected) return total;
+  if (order.paymentMethod === 'OfflineTransfer' && order.isOfflineVerified) return total;
+  if (order.paymentMethod === 'Razorpay' && order.razorpayPaymentId) return total;
+  if (order.paymentMethod === 'HDFC' && order.hdfcTxnId) return total;
+  if (order.paymentMethod === 'PartialCOD' && (order.razorpayPaymentId || order.hdfcTxnId)) return parseFloat(order.partialOnlineAmount || 0) || 0;
+  return 0;
+};
+
+const CANCEL_REASON_PRESETS = {
+  PAYMENT_FAILED: [
+    'Online payment failed and was not retried',
+    'Offline NEFT/RTGS payment not received within the payment window',
+    'Payment verification failed — UTR not matched',
+  ],
+  CUSTOMER_REQUEST: [
+    'Customer requested cancellation due to delivery delay',
+    'Customer needs the goods immediately and cannot wait for dispatch',
+    'Customer placed a duplicate order',
+    'Customer changed requirements / project cancelled',
+  ],
+};
+
+const REFUND_METHODS = ['Bank Transfer (NEFT/IMPS)', 'UPI', 'Razorpay Refund', 'HDFC Refund', 'Cheque', 'Store Credit'];
 
 export default function AdminOrderDetailView({ orderId: initialOrderId }) {
   const getOrderId = () => {
@@ -66,6 +99,24 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
 
   // Cancellation & Logistics Inputs
   const [cancelReasonInput, setCancelReasonInput] = useState('');
+  const [cancellationType, setCancellationType] = useState('CUSTOMER_REQUEST');
+  const [cancelRefundInput, setCancelRefundInput] = useState('');
+  const [restockOnCancel, setRestockOnCancel] = useState(true);
+
+  // Manual Refund Recording Inputs
+  const [refundAmountInput, setRefundAmountInput] = useState('');
+  const [refundMethodInput, setRefundMethodInput] = useState('Bank Transfer (NEFT/IMPS)');
+  const [refundReferenceInput, setRefundReferenceInput] = useState('');
+  const [refundNotesInput, setRefundNotesInput] = useState('');
+  const estimatedPaidAmount = estimatePaidAmount(order);
+
+  // Paid orders can only be cancelled with a tracked refund: pre-select that option
+  useEffect(() => {
+    if (selectedStatus === 'Cancelled' && estimatedPaidAmount > 0 && cancellationType === 'PAYMENT_FAILED') {
+      setCancellationType('CUSTOMER_REQUEST');
+      setCancelReasonInput('');
+    }
+  }, [selectedStatus, estimatedPaidAmount, cancellationType]);
   const [carrierNameInput, setCarrierNameInput] = useState('');
   const [trackingNumberInput, setTrackingNumberInput] = useState('');
   const [utrInput, setUtrInput] = useState('');
@@ -90,6 +141,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
       setOrder(data);
       setSelectedStatus(data.fulfillmentStatus || data.status || 'Pending');
       setCancelReasonInput(data.cancelReason || '');
+      setRefundAmountInput(data.refundAmount != null ? String(data.refundAmount) : '');
       setCarrierNameInput(data.carrierName || '');
       setTrackingNumberInput(data.trackingNumber || '');
       setUtrInput(data.offlineUtrNumber || '');
@@ -115,10 +167,10 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
 
     if (selectedStatus === 'Cancelled') {
       if (!cancelReasonInput || cancelReasonInput.trim() === '') {
-        showNotification('⚠️ Please enter or select a cancellation reason below, then click "Confirm Reason & Cancel Order".');
+        showNotification('⚠️ Choose a cancellation type and reason below, then click "Cancel Order".');
         return;
       }
-      return handleSaveCancellationReason();
+      return handleCancelOrder();
     }
 
     if (selectedStatus === 'Dispatched') {
@@ -130,38 +182,113 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
     }
 
     setIsUpdating(true);
-    const updatedList = await updateOrderStatus(order.id, selectedStatus, {});
-    const matched = updatedList.find((o) => o.id === order.id);
-    if (matched) {
-      setOrder(matched);
-      setSelectedStatus(matched.fulfillmentStatus || matched.status || selectedStatus);
-    } else {
-      setOrder({ ...order, status: selectedStatus, fulfillmentStatus: selectedStatus });
+    try {
+      const updatedList = await updateOrderStatus(order.id, selectedStatus, {});
+      const matched = updatedList.find((o) => o.id === order.id);
+      if (matched) {
+        setOrder(matched);
+        setSelectedStatus(matched.fulfillmentStatus || matched.status || selectedStatus);
+      } else {
+        setOrder({ ...order, status: selectedStatus, fulfillmentStatus: selectedStatus });
+      }
+      showNotification(
+        selectedStatus === 'Confirmed'
+          ? 'Confirmed & confirmation email sent to the customer!'
+          : `Fulfillment status updated to "${selectedStatus}" and email notified!`,
+      );
+    } catch (err) {
+      toast.error(err.message || 'Failed to update status');
+      setSelectedStatus(order.fulfillmentStatus || order.status || 'Pending');
+    } finally {
+      setIsUpdating(false);
     }
-    setIsUpdating(false);
-    showNotification(`Fulfillment status updated to "${selectedStatus}" and email notified!`);
   };
 
-  const handleSaveCancellationReason = async () => {
+  const handleCancelOrder = async () => {
     if (!order) return;
-    if (!cancelReasonInput || cancelReasonInput.trim() === '') {
-      showNotification('⚠️ Please select or type a cancellation reason before saving.');
+    const reason = cancelReasonInput.trim();
+    if (!reason) {
+      showNotification('⚠️ Please select or type a cancellation reason first.');
       return;
     }
-    setIsUpdating(true);
-    const updatedList = await updateOrderStatus(order.id, 'Cancelled', {
-      cancelReason: cancelReasonInput.trim(),
-    });
-    const matched = updatedList.find((o) => o.id === order.id);
-    if (matched) {
-      setOrder(matched);
-      setSelectedStatus('Cancelled');
-    } else {
-      setOrder({ ...order, status: 'Cancelled', fulfillmentStatus: 'Cancelled', cancelReason: cancelReasonInput.trim() });
-      setSelectedStatus('Cancelled');
+    const isPaymentFailure = cancellationType === 'PAYMENT_FAILED';
+    const refundValue = isPaymentFailure ? undefined : cancelRefundInput.trim();
+    if (refundValue !== undefined && refundValue !== '' && (isNaN(Number(refundValue)) || Number(refundValue) < 0)) {
+      toast.warning('Please enter a valid refund amount.');
+      return;
     }
-    setIsUpdating(false);
-    showNotification('Order marked as Cancelled & cancellation email sent with your reason!');
+    const refundShown = refundValue !== undefined && refundValue !== '' ? Number(refundValue) : estimatedPaidAmount;
+
+    const ok = await confirmDialog({
+      title: `Cancel order ${order.id}?`,
+      text: isPaymentFailure
+        ? 'The order will be cancelled because payment failed or was not received. The customer will be emailed. No refund is involved.'
+        : refundShown > 0
+          ? `The order will be cancelled at the customer's request and a refund of ${formatPrice(refundShown)} will be marked as pending. The customer and admins will be emailed.`
+          : 'The order will be cancelled at the customer\'s request. No payment is on record, so no refund will be created.',
+      confirmButtonText: 'Yes, Cancel Order',
+      cancelButtonText: 'Keep Order',
+    });
+    if (!ok) return;
+
+    setIsUpdating(true);
+    try {
+      const updated = await cancelOrderApi(order.id, {
+        cancellationType,
+        cancelReason: reason,
+        refundAmount: refundValue,
+        restock: restockOnCancel,
+      });
+      setOrder({ ...order, ...updated });
+      setSelectedStatus('Cancelled');
+      setRefundAmountInput(updated.refundAmount != null ? String(updated.refundAmount) : '');
+      showNotification(
+        updated.refundStatus === 'Refund Pending'
+          ? 'Order cancelled. Refund marked as pending — record it below once paid.'
+          : 'Order cancelled & customer notified.',
+      );
+    } catch (err) {
+      toast.error(err.message || 'Failed to cancel order');
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleRecordRefund = async () => {
+    if (!order) return;
+    const amount = Number(refundAmountInput);
+    if (!refundAmountInput || isNaN(amount) || amount <= 0) {
+      toast.warning('Please enter the refunded amount.');
+      return;
+    }
+    if (!refundReferenceInput.trim()) {
+      toast.warning('Please enter the refund transaction reference (UTR / Txn ID).');
+      return;
+    }
+    const ok = await confirmDialog({
+      title: 'Mark refund as completed?',
+      text: `This records a refund of ${formatPrice(amount)} (ref: ${refundReferenceInput.trim()}) and emails the customer a refund confirmation. This can't be undone.`,
+      icon: 'question',
+      confirmButtonText: 'Yes, Record Refund',
+      confirmButtonColor: '#059669',
+    });
+    if (!ok) return;
+
+    setIsUpdating(true);
+    try {
+      const updated = await processRefundApi(order.id, {
+        refundAmount: amount,
+        refundMethod: refundMethodInput.trim() || 'Bank Transfer',
+        refundReference: refundReferenceInput.trim(),
+        refundNotes: refundNotesInput.trim() || undefined,
+      });
+      setOrder({ ...order, ...updated });
+      showNotification('Refund recorded & confirmation email sent to the customer!');
+    } catch (err) {
+      toast.error(err.message || 'Failed to record refund');
+    } finally {
+      setIsUpdating(false);
+    }
   };
 
   const handleSaveLogisticsTracking = async () => {
@@ -171,10 +298,17 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
       return;
     }
     setIsUpdating(true);
-    const updatedList = await updateOrderStatus(order.id, 'Dispatched', {
-      carrierName: carrierNameInput.trim() || 'TradeLogix Express Air Cargo',
-      trackingNumber: trackingNumberInput.trim(),
-    });
+    let updatedList;
+    try {
+      updatedList = await updateOrderStatus(order.id, 'Dispatched', {
+        carrierName: carrierNameInput.trim() || `${getPlatformName()} Express Air Cargo`,
+        trackingNumber: trackingNumberInput.trim(),
+      });
+    } catch (err) {
+      toast.error(err.message || 'Failed to save dispatch details');
+      setIsUpdating(false);
+      return;
+    }
     const matched = updatedList.find((o) => o.id === order.id);
     if (matched) {
       setOrder(matched);
@@ -184,7 +318,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
         ...order,
         status: 'Dispatched',
         fulfillmentStatus: 'Dispatched',
-        carrierName: carrierNameInput.trim() || 'TradeLogix Express Air Cargo',
+        carrierName: carrierNameInput.trim() || `${getPlatformName()} Express Air Cargo`,
         trackingNumber: trackingNumberInput.trim(),
       });
       setSelectedStatus('Dispatched');
@@ -219,11 +353,18 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
   const handleVerifyOffline = async () => {
     if (!order) return;
     setIsUpdating(true);
-    const updatedList = await verifyOfflinePayment(
-      order.id,
-      adminNotesInput || 'NEFT bank credit verified by admin',
-      utrInput.trim() || order.offlineUtrNumber || ''
-    );
+    let updatedList;
+    try {
+      updatedList = await verifyOfflinePayment(
+        order.id,
+        adminNotesInput || 'NEFT bank credit verified by admin',
+        utrInput.trim() || order.offlineUtrNumber || ''
+      );
+    } catch (err) {
+      toast.error(err.message || 'Failed to verify offline payment');
+      setIsUpdating(false);
+      return;
+    }
     const matched = updatedList.find((o) => o.id === order.id);
     if (matched) {
       setOrder(matched);
@@ -244,7 +385,14 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
   const handleCollectPartialBalance = async () => {
     if (!order) return;
     setIsUpdating(true);
-    const updatedList = await collectPartialBalance(order.id, adminNotesInput || '90% COD balance received at dispatch');
+    let updatedList;
+    try {
+      updatedList = await collectPartialBalance(order.id, adminNotesInput || '90% COD balance received at dispatch');
+    } catch (err) {
+      toast.error(err.message || 'Failed to record COD balance collection');
+      setIsUpdating(false);
+      return;
+    }
     const matched = updatedList.find((o) => o.id === order.id);
     if (matched) {
       setOrder(matched);
@@ -378,9 +526,12 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
       toast.info('No invoice PDF has been uploaded yet. Please upload the official invoice PDF using the upload field below.');
       return;
     }
-    const fullUrl = getFullInvoiceUrl(order.invoicePdfUrl);
-    window.open(fullUrl, '_blank');
+    showInvoice(true);
   };
+
+  // Invoice PDFs are served by the authenticated API endpoint (no public file links)
+  const showInvoice = (download = false) =>
+    openInvoicePdf(order, { download }).catch((e) => toast.error(e.message || 'Could not open the invoice PDF'));
 
   if (loading) {
     return (
@@ -433,7 +584,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
         <h2 className="text-base font-bold text-slate-900">Order Not Found</h2>
         <p className="text-xs text-slate-500">Could not locate order #{orderId} in database records.</p>
         <a
-          href="/admin/orders"
+          href="/logix-portal/orders"
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition-all"
         >
           <ArrowLeft className="w-4 h-4" /> Back to All Orders
@@ -444,8 +595,9 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
 
   const grandTotal = parseFloat(order.totalAmount || order.total || 0);
   const subtotal = parseFloat(order.subtotal || (grandTotal ? grandTotal * 0.847 : 0));
-  const taxAmount = parseFloat(order.taxAmount || (grandTotal ? grandTotal * 0.153 : 0));
   const shippingCharge = parseFloat(order.shippingCharge || 0);
+
+  const isOrderCancelled = order.status === 'Cancelled' || order.fulfillmentStatus === 'Cancelled';
 
   const getFulfillmentBadgeClass = (status) => {
     switch (status) {
@@ -456,6 +608,8 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
         return 'bg-sky-100 text-sky-800 border-sky-300';
       case 'Processing':
         return 'bg-blue-100 text-blue-800 border-blue-300';
+      case 'Confirmed':
+        return 'bg-teal-100 text-teal-800 border-teal-300';
       case 'Cancelled':
         return 'bg-rose-100 text-rose-800 border-rose-300';
       default:
@@ -464,11 +618,29 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
   };
 
   const renderPaymentBadge = () => {
-    if (order.paymentMethod === 'Razorpay' || order.paymentStatus === 'Paid') {
+    if (order.paymentMethod === 'Razorpay') {
+      // Paid only once the server has verified the Razorpay signature and stored the payment ID
+      if (order.razorpayPaymentId) {
+        return (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            Paid via Razorpay
+          </span>
+        );
+      }
+      return (
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+          <Clock className="w-3.5 h-3.5 text-amber-600" />
+          Awaiting Online Payment
+        </span>
+      );
+    }
+    // HDFC orders exist only once the server has confirmed the payment with HDFC
+    if (order.paymentMethod === 'HDFC' && order.hdfcTxnId) {
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-          Paid via Razorpay
+          Paid via HDFC SmartGateway
         </span>
       );
     }
@@ -497,6 +669,14 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
           </span>
         );
       }
+      if (!order.razorpayPaymentId && !order.hdfcTxnId) {
+        return (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+            <Clock className="w-3.5 h-3.5 text-amber-600" />
+            10% Deposit Not Yet Paid
+          </span>
+        );
+      }
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800 border border-indigo-300">
           <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
@@ -521,7 +701,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
       {/* Top Breadcrumbs & Action Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <a
-          href="/admin/orders"
+          href="/logix-portal/orders"
           className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 hover:text-slate-900 bg-white px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 transition-all w-fit shadow-sm"
         >
           <ArrowLeft className="w-4 h-4" /> Back to All Orders
@@ -546,14 +726,13 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
           </button>
 
           {order.invoicePdfUrl ? (
-            <a
-              href={getFullInvoiceUrl(order.invoicePdfUrl)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold transition-all inline-flex items-center gap-1.5 shadow-sm"
+            <button
+              type="button"
+              onClick={() => showInvoice()}
+              className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold transition-all inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5 text-slate-500" /> View Invoice
-            </a>
+            </button>
           ) : (
             <button
               type="button"
@@ -581,7 +760,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
               </span>
             </div>
             <p className="text-xs text-slate-500 font-medium">
-              Placed on {order.date || (order.createdAt ? new Date(order.createdAt).toLocaleString('en-IN') : 'Recent')} • Order Reference ID: <span className="font-mono text-slate-700">{order.id}</span>
+              Placed on {formatOrderDate(order)} • Order Reference ID: <span className="font-mono text-slate-700">{order.id}</span>
             </p>
           </div>
 
@@ -593,10 +772,11 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
             <select
               value={selectedStatus || order.fulfillmentStatus || order.status || 'Pending'}
               onChange={(e) => setSelectedStatus(e.target.value)}
-              disabled={isUpdating}
+              disabled={isUpdating || isOrderCancelled}
               className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 font-bold text-xs text-slate-900 focus:ring-2 focus:ring-brand-500 outline-none cursor-pointer shadow-sm disabled:opacity-50"
             >
               <option value="Pending">Pending</option>
+              <option value="Confirmed">Confirmed</option>
               <option value="Processing">Processing</option>
               <option value="Dispatched">Dispatched</option>
               <option value="Delivered">Delivered</option>
@@ -605,7 +785,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
             <button
               type="button"
               onClick={handleApplyStatusUpdate}
-              disabled={isUpdating}
+              disabled={isUpdating || isOrderCancelled}
               className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition-all hover:scale-[1.02] active:scale-[0.98] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               {isUpdating ? (
@@ -631,99 +811,286 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
           </div>
         )}
 
-        {/* ================= ORDER CANCELLATION DETAILS (IF CANCELLED OR SELECTED AS CANCELLED) ================= */}
-        {(selectedStatus === 'Cancelled' || order.fulfillmentStatus === 'Cancelled' || order.status === 'Cancelled') && (
+        {/* ================= CANCEL ORDER FORM (selected "Cancelled", not yet cancelled) ================= */}
+        {selectedStatus === 'Cancelled' && !isOrderCancelled && (
           <div className="p-5 sm:p-6 rounded-2xl bg-rose-50 border border-rose-200 text-rose-950 space-y-4 shadow-sm animate-fadeIn">
+            <div className="flex items-center gap-2.5 font-bold text-sm text-rose-900 pb-3 border-b border-rose-200/80">
+              <Ban className="w-5 h-5 text-rose-600 shrink-0" />
+              <span>Cancel Order</span>
+            </div>
+
+            {/* Cancellation type */}
+            <div className="space-y-2">
+              <span className="text-xs font-bold text-rose-900 uppercase tracking-wider block">Why is this order being cancelled?</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[
+                  {
+                    value: 'PAYMENT_FAILED',
+                    title: 'Payment failed / not received',
+                    desc: 'Payment did not go through or never arrived. No refund needed.',
+                    icon: CreditCard,
+                  },
+                  {
+                    value: 'CUSTOMER_REQUEST',
+                    title: 'Customer requested cancellation',
+                    desc: 'E.g. delivery delay or needs it immediately. Any amount paid is refunded.',
+                    icon: RotateCcw,
+                  },
+                ].map((opt) => {
+                  const active = cancellationType === opt.value;
+                  // A paid order can't be cancelled as "payment failed" — the refund must be tracked
+                  const unavailable = opt.value === 'PAYMENT_FAILED' && estimatedPaidAmount > 0;
+                  const Icon = opt.icon;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={unavailable}
+                      onClick={() => {
+                        setCancellationType(opt.value);
+                        setCancelReasonInput('');
+                      }}
+                      className={`text-left p-4 rounded-xl border-2 transition-all flex gap-3 ${unavailable
+                        ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                        : active
+                          ? 'border-rose-500 bg-white shadow-sm cursor-pointer'
+                          : 'border-rose-200 bg-white/60 hover:border-rose-400 hover:bg-white cursor-pointer'}`}
+                    >
+                      {/* Radio indicator so the cards read as a choice */}
+                      <span className={`w-4 h-4 mt-0.5 rounded-full border-2 shrink-0 flex items-center justify-center ${active ? 'border-rose-600' : 'border-slate-300'}`}>
+                        {active && <span className="w-2 h-2 rounded-full bg-rose-600" />}
+                      </span>
+                      <Icon className={`w-5 h-5 shrink-0 mt-0.5 ${active ? 'text-rose-600' : 'text-rose-400'}`} />
+                      <span>
+                        <span className="block text-xs font-bold text-slate-900">{opt.title}</span>
+                        <span className="block text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                          {unavailable ? `Not available — a payment of ${formatPrice(estimatedPaidAmount)} was received.` : opt.desc}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Payment-on-record warning for the payment-failure path */}
+            {cancellationType === 'PAYMENT_FAILED' && estimatedPaidAmount > 0 && (
+              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>A payment of <strong>{formatPrice(estimatedPaidAmount)}</strong> is recorded for this order. Use <strong>Customer requested cancellation</strong> so the refund is tracked.</span>
+              </div>
+            )}
+
+            {/* Reason */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-rose-900 uppercase tracking-wider block">Reason (sent to the customer)</label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {CANCEL_REASON_PRESETS[cancellationType].map((reasonChip) => (
+                  <button
+                    key={reasonChip}
+                    type="button"
+                    onClick={() => setCancelReasonInput(reasonChip)}
+                    className={`text-[11px] font-medium px-2.5 py-1 rounded-lg border transition-all text-left cursor-pointer active:scale-95 ${cancelReasonInput === reasonChip ? 'bg-rose-600 text-white border-rose-600' : 'bg-white hover:bg-rose-100/70 text-rose-900 border-rose-200'}`}
+                  >
+                    {reasonChip}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={cancelReasonInput}
+                onChange={(e) => setCancelReasonInput(e.target.value)}
+                maxLength={500}
+                placeholder="Or type a custom reason..."
+                className="w-full px-4 py-2.5 rounded-xl border border-rose-300 bg-white text-slate-900 text-xs font-medium focus:ring-2 focus:ring-rose-500 outline-none"
+              />
+            </div>
+
+            {/* Refund amount (customer request only) */}
+            {cancellationType === 'CUSTOMER_REQUEST' && (
+              <div className="p-4 bg-white rounded-xl border border-rose-200 space-y-2">
+                <label className="text-xs font-bold text-slate-800 block">Refund amount</label>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold text-slate-500">₹</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    max={grandTotal}
+                    value={cancelRefundInput}
+                    onChange={(e) => setCancelRefundInput(e.target.value)}
+                    placeholder={estimatedPaidAmount.toFixed(2)}
+                    className="w-40 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm font-bold focus:ring-2 focus:ring-rose-500 outline-none"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Leave blank to refund the amount paid so far ({formatPrice(estimatedPaidAmount)} of {formatPrice(grandTotal)}).
+                  {estimatedPaidAmount === 0 && ' No payment is on record, so no refund will be created unless you enter an amount.'}
+                </p>
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 text-xs text-rose-900 font-medium cursor-pointer w-fit">
+              <input
+                type="checkbox"
+                checked={restockOnCancel}
+                onChange={(e) => setRestockOnCancel(e.target.checked)}
+                className="w-4 h-4 rounded border-rose-300 text-rose-600 focus:ring-rose-500"
+              />
+              Return items to warehouse stock
+            </label>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-1">
+              {!cancelReasonInput.trim() && (
+                <span className="text-[11px] text-rose-700 sm:mr-auto">Select or type a reason to enable cancellation.</span>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedStatus(order.fulfillmentStatus || order.status || 'Pending')}
+                disabled={isUpdating}
+                className="px-5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 transition-all cursor-pointer disabled:opacity-50"
+              >
+                Keep Order
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelOrder}
+                disabled={isUpdating || !cancelReasonInput.trim() || (cancellationType === 'PAYMENT_FAILED' && estimatedPaidAmount > 0)}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>Cancel Order</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ================= CANCELLED ORDER SUMMARY + REFUND WORKFLOW ================= */}
+        {isOrderCancelled && (
+          <div className="p-5 sm:p-6 rounded-2xl bg-rose-50 border border-rose-200 text-rose-950 space-y-4 shadow-sm">
             <div className="flex items-center justify-between pb-3 border-b border-rose-200/80 flex-wrap gap-2">
               <div className="flex items-center gap-2.5 font-bold text-sm text-rose-900">
                 <Ban className="w-5 h-5 text-rose-600 shrink-0" />
-                <span>Order Cancellation — Reason Required & Email Notification</span>
+                <span>Order Cancelled</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300">
-                  Status: Cancelled
+                  {order.cancellationType === 'PAYMENT_FAILED'
+                    ? 'Payment failed / not received'
+                    : order.cancellationType === 'CUSTOMER_REQUEST'
+                      ? 'Customer requested'
+                      : 'Cancelled'}
                 </span>
+                {order.refundStatus && (
+                  <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${order.refundStatus === 'Refunded'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                    : order.refundStatus === 'Refund Pending'
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : 'bg-slate-100 text-slate-700 border-slate-300'}`}>
+                    {order.refundStatus === 'Not Required' ? 'No refund required' : order.refundStatus}
+                  </span>
+                )}
                 <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-900 text-white border border-slate-700">
                   Invoice: VOID
                 </span>
               </div>
             </div>
 
-            {/* Currently Saved Reason in Database */}
-            {order.cancelReason ? (
-              <div className="p-4 bg-white rounded-xl border border-rose-200 shadow-2xs space-y-2">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-rose-900 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    Currently Saved Reason (Active on Customer Dashboard, Invoice & Emails):
-                  </span>
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    Saved in DB
-                  </span>
+            <div className="p-4 bg-white rounded-xl border border-rose-200 space-y-1.5 text-xs">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-rose-900 block">Reason</span>
+              <p className="font-semibold text-slate-800 leading-relaxed">{order.cancelReason || '—'}</p>
+              {order.cancelledAt && (
+                <p className="text-[11px] text-slate-500">Cancelled on {new Date(order.cancelledAt).toLocaleString('en-IN')}</p>
+              )}
+            </div>
+
+            {/* Refund pending: record the manual refund */}
+            {order.refundStatus === 'Refund Pending' && (
+              <div className="p-4 sm:p-5 bg-white rounded-xl border-2 border-amber-300 space-y-3">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-bold text-slate-900">
+                      Refund of {formatPrice(order.refundAmount || 0)} pending
+                    </p>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      Process the refund manually{order.razorpayPaymentId ? ` (Razorpay payment ${order.razorpayPaymentId})` : order.hdfcTxnId ? ` (HDFC transaction ${order.hdfcTxnId})` : order.offlineUtrNumber ? ` (original UTR ${order.offlineUtrNumber})` : ''}, then record it here. The customer will receive a refund confirmation email.
+                    </p>
+                  </div>
                 </div>
-                <div className="p-3 bg-rose-50/60 rounded-lg border border-rose-100 font-semibold text-slate-800 text-xs sm:text-sm leading-relaxed">
-                  "{order.cancelReason}"
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-bold text-slate-700 block">Amount refunded (₹)</span>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      max={grandTotal}
+                      value={refundAmountInput}
+                      onChange={(e) => setRefundAmountInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-xs font-bold focus:ring-2 focus:ring-amber-500 outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-bold text-slate-700 block">Refund method</span>
+                    <select
+                      value={refundMethodInput}
+                      onChange={(e) => setRefundMethodInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-xs font-medium focus:ring-2 focus:ring-amber-500 outline-none cursor-pointer"
+                    >
+                      {REFUND_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-[11px] font-bold text-slate-700 block">Transaction reference (UTR / Txn ID) *</span>
+                    <input
+                      type="text"
+                      maxLength={150}
+                      value={refundReferenceInput}
+                      onChange={(e) => setRefundReferenceInput(e.target.value)}
+                      placeholder="e.g. UTR 402918374651"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-xs font-mono focus:ring-2 focus:ring-amber-500 outline-none"
+                    />
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-[11px] font-bold text-slate-700 block">Internal notes (not sent to customer)</span>
+                    <textarea
+                      rows={2}
+                      maxLength={1000}
+                      value={refundNotesInput}
+                      onChange={(e) => setRefundNotesInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-xs focus:ring-2 focus:ring-amber-500 outline-none resize-none"
+                    />
+                  </label>
                 </div>
-              </div>
-            ) : (
-              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
-                <Info className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>Please select or type a cancellation reason below, then click <strong>"Confirm Reason & Cancel Order"</strong> to apply status and dispatch the email.</span>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleRecordRefund}
+                    disabled={isUpdating || !refundReferenceInput.trim() || !refundAmountInput}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Mark Refund as Completed</span>
+                  </button>
+                </div>
               </div>
             )}
 
-            {/* Input Form to Add or Update Reason */}
-            <div className="space-y-3 pt-1">
-              <label className="text-xs font-bold text-rose-900 uppercase tracking-wider block">
-                {order.cancelReason ? 'Update / Edit Cancellation Reason:' : 'Enter Cancellation Reason (Required):'}
-              </label>
-
-              {/* Quick Reason Chips */}
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                <span className="text-[11px] font-bold text-rose-800 mr-1">Quick Select:</span>
-                {[
-                  'Buyer requested cancellation due to project delay',
-                  'Item out of stock / factory replenishment delayed',
-                  'Offline NEFT/RTGS payment verification failed / expired',
-                  'Duplicate wholesale order placed by client',
-                  'Price quotation or GST address discrepancy',
-                ].map((reasonChip, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => setCancelReasonInput(reasonChip)}
-                    className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-white hover:bg-rose-100/70 text-rose-900 border border-rose-200 hover:border-rose-300 transition-all text-left cursor-pointer shadow-2xs active:scale-95"
-                  >
-                    {reasonChip}
-                  </button>
-                ))}
+            {/* Refund completed */}
+            {order.refundStatus === 'Refunded' && (
+              <div className="p-4 bg-emerald-50 rounded-xl border border-emerald-200 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-emerald-950">
+                <p><span className="font-bold">Refunded:</span> {formatPrice(order.refundAmount || 0)}</p>
+                <p><span className="font-bold">Method:</span> {order.refundMethod || '—'}</p>
+                <p><span className="font-bold">Reference:</span> <span className="font-mono">{order.refundReference || '—'}</span></p>
+                <p><span className="font-bold">Date:</span> {order.refundedAt ? new Date(order.refundedAt).toLocaleString('en-IN') : '—'}</p>
+                {order.refundNotes && <p className="sm:col-span-2"><span className="font-bold">Notes:</span> {order.refundNotes}</p>}
               </div>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
-                <input
-                  type="text"
-                  value={cancelReasonInput}
-                  onChange={(e) => setCancelReasonInput(e.target.value)}
-                  placeholder="Enter official wholesale cancellation reason..."
-                  className="flex-1 px-4 py-2.5 rounded-xl border border-rose-300 bg-white text-slate-900 text-xs font-medium focus:ring-2 focus:ring-rose-500 outline-none shadow-2xs"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveCancellationReason}
-                  disabled={isUpdating || !cancelReasonInput}
-                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition-all hover:scale-[1.02] active:scale-[0.98] flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{order.cancelReason ? 'Update Reason & Resend Email' : 'Confirm Reason & Cancel Order'}</span>
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1.5 text-[11px] text-rose-700 pt-0.5">
-                <Info className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                <span>This cancellation reason is recorded in the database and sent to the buyer in their cancellation email as <code className="font-mono text-rose-800 bg-rose-100 px-1 py-0.5 rounded text-[10px] font-bold">{`{cancelReason}`}</code>.</span>
-              </div>
-            </div>
+            )}
           </div>
         )}
 
@@ -799,7 +1166,13 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
               <span>Payment Gateway & Audit Trail</span>
             </div>
             <span className="font-mono text-xs text-slate-600">
-              Method: <strong className="text-slate-900">{order.paymentMethod}</strong>
+              Method: <strong className="text-slate-900">{order.paymentMethod}{parseFloat(order.paymentFee || 0) > 0 ? ` (+ ${getPaymentFeeLabel(order.paymentMethod)})` : ''}</strong>
+              {(order.razorpayPaymentMethod || order.hdfcPaymentMethod) && (
+                <> · Paid with: <strong className="text-slate-900">{order.razorpayPaymentMethod || order.hdfcPaymentMethod}</strong></>
+              )}
+              {order.hdfcTxnId && (
+                <> · HDFC transaction: <strong className="text-slate-900">{order.hdfcTxnId}</strong></>
+              )}
             </span>
           </div>
 
@@ -809,7 +1182,9 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Payment Method</span>
                 <div className="font-bold text-slate-900 text-xs mt-1">
                   {order.paymentMethod === 'Razorpay'
-                    ? 'Razorpay Online Gateway (100% Paid)'
+                    ? (order.razorpayPaymentId ? 'Razorpay Online Gateway (100% Paid)' : 'Razorpay Online Gateway (Awaiting Payment)')
+                    : order.paymentMethod === 'HDFC'
+                      ? 'HDFC SmartGateway (100% Paid)'
                     : order.paymentMethod === 'OfflineTransfer'
                       ? 'Offline Bank Transfer (NEFT/RTGS)'
                       : order.paymentMethod === 'PartialCOD'
@@ -831,84 +1206,86 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
               </div>
             </div>
 
-            {/* Bank UTR Transaction Reference Section */}
-            <div className="p-5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3.5 shadow-2xs">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-amber-200/80">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-800 shrink-0">
-                    <Building2 className="w-4 h-4" />
+            {/* Bank UTR Transaction Reference Section — bank transfer (NEFT / RTGS / IMPS) orders only */}
+            {order.paymentMethod === 'OfflineTransfer' && (
+              <div className="p-5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3.5 shadow-2xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-amber-200/80">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-800 shrink-0">
+                      <Building2 className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-slate-900 text-xs sm:text-sm flex items-center gap-2">
+                        <span>Bank UTR Transaction Reference</span>
+                        <span className="text-[10px] font-mono font-normal text-slate-500">(NEFT / RTGS / IMPS)</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        Record, update, or audit the official banking transaction reference / UTR number for this order.
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h4 className="font-bold text-slate-900 text-xs sm:text-sm flex items-center gap-2">
-                      <span>Bank UTR Transaction Reference</span>
-                      <span className="text-[10px] font-mono font-normal text-slate-500">(NEFT / RTGS / IMPS)</span>
-                    </h4>
-                    <p className="text-[11px] text-slate-500">
-                      Record, update, or audit the official banking transaction reference / UTR number for this order.
-                    </p>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {order.offlineUtrNumber ? (
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold">
+                        UTR RECORDED
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                        UTR PENDING
+                      </span>
+                    )}
+
+                    {order.isOfflineVerified && (
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                        NEFT VERIFIED
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  {order.offlineUtrNumber ? (
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold">
-                      UTR RECORDED
-                    </span>
-                  ) : (
-                    <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
-                      UTR PENDING
-                    </span>
-                  )}
+                {/* UTR Input & Action Buttons */}
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-amber-900 block">
+                    Bank UTR Reference Number
+                  </label>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                    <div className="relative flex-1">
+                      <input
+                        type="text"
+                        value={utrInput}
+                        onChange={(e) => setUtrInput(e.target.value)}
+                        placeholder="e.g. UTR-2026-982019482 or SBIN00012345678"
+                        className="w-full px-4 py-2.5 rounded-xl border border-amber-300 bg-white text-slate-900 text-xs font-mono font-bold focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none shadow-2xs"
+                      />
+                    </div>
 
-                  {order.isOfflineVerified && (
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold inline-flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                      NEFT VERIFIED
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* UTR Input & Action Buttons */}
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-amber-900 block">
-                  Bank UTR Reference Number
-                </label>
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                  <div className="relative flex-1">
-                    <input
-                      type="text"
-                      value={utrInput}
-                      onChange={(e) => setUtrInput(e.target.value)}
-                      placeholder="e.g. UTR-2026-982019482 or SBIN00012345678"
-                      className="w-full px-4 py-2.5 rounded-xl border border-amber-300 bg-white text-slate-900 text-xs font-mono font-bold focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none shadow-2xs"
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleSaveUtr}
-                    disabled={isUpdating || !utrInput.trim()}
-                    className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition-all inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                  >
-                    <Save className="w-3.5 h-3.5 text-amber-400" />
-                    <span>{order.offlineUtrNumber ? 'Update UTR' : 'Save UTR'}</span>
-                  </button>
-
-                  {order.paymentMethod === 'OfflineTransfer' && !order.isOfflineVerified && (
                     <button
                       type="button"
-                      onClick={handleVerifyOffline}
-                      disabled={isUpdating}
-                      className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-md inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      onClick={handleSaveUtr}
+                      disabled={isUpdating || !utrInput.trim()}
+                      className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition-all inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                     >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>Verify NEFT Payment</span>
+                      <Save className="w-3.5 h-3.5 text-amber-400" />
+                      <span>{order.offlineUtrNumber ? 'Update UTR' : 'Save UTR'}</span>
                     </button>
-                  )}
+
+                    {order.paymentMethod === 'OfflineTransfer' && !order.isOfflineVerified && (
+                      <button
+                        type="button"
+                        onClick={handleVerifyOffline}
+                        disabled={isUpdating}
+                        className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-md inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>Verify NEFT Payment</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
             {/* Partial COD 10%/90% Breakdown and Collection */}
             {order.paymentMethod === 'PartialCOD' && (
@@ -919,7 +1296,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
                     <div className="font-display font-bold text-emerald-900 text-base mt-0.5">
                       {formatPrice(grandTotal * 0.10)}
                     </div>
-                    <span className="text-[10px] text-emerald-600 font-semibold">Paid via Razorpay Gateway</span>
+                    <span className="text-[10px] text-emerald-600 font-semibold">{order.razorpayPaymentId ? 'Paid via Razorpay Gateway' : order.hdfcTxnId ? 'Paid via HDFC SmartGateway' : 'Not yet paid'}</span>
                   </div>
 
                   <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200">
@@ -1072,23 +1449,20 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto justify-end">
-                  <a
-                    href={getFullInvoiceUrl(order.invoicePdfUrl)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100/50 text-xs font-bold transition-all inline-flex items-center gap-1.5 shadow-2xs"
+                  <button
+                    type="button"
+                    onClick={() => showInvoice()}
+                    className="px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100/50 text-xs font-bold transition-all inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5 text-emerald-700" /> View PDF
-                  </a>
-                  <a
-                    href={getFullInvoiceUrl(order.invoicePdfUrl)}
-                    download={`Invoice-${order.invoiceNumber || order.id}.pdf`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all inline-flex items-center gap-1.5 shadow-sm shadow-emerald-500/20"
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => showInvoice(true)}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all inline-flex items-center gap-1.5 shadow-sm shadow-emerald-500/20 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" /> Download
-                  </a>
+                  </button>
                   <button
                     type="button"
                     onClick={() => invoiceFileInputRef.current?.click()}
@@ -1220,7 +1594,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
                 <div>Email: <strong className="text-slate-900">{order.customerEmail || 'N/A'}</strong></div>
                 <div>Phone: <strong className="text-slate-900">{order.customerMobile || 'N/A'}</strong></div>
                 {order.companyName && <div>Company: <strong className="text-slate-900">{order.companyName}</strong></div>}
-                {order.gstin && <div>GSTIN: <strong className="font-mono text-slate-900">{order.gstin}</strong></div>}
+                <div>GST: <strong className={`text-slate-900 ${order.gstin ? 'font-mono' : ''}`}>{order.gstin || 'N/A'}</strong></div>
               </div>
             </div>
             <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs">
@@ -1248,7 +1622,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
                   <div>{order.shippingAddress.addressLine1}</div>
                   {order.shippingAddress.addressLine2 && <div>{order.shippingAddress.addressLine2}</div>}
                   <div>{order.shippingAddress.city}, {order.shippingAddress.state} - <strong>{order.shippingAddress.pincode}</strong></div>
-                  <div className="pt-1 text-[11px] text-slate-500">Contact: {order.shippingAddress.phone} • {order.shippingAddress.email}</div>
+                  <div className="pt-1 text-[11px] text-slate-500">Contact: {formatIndianPhone(order.shippingAddress.phone)} • {order.shippingAddress.email}</div>
                 </div>
               ) : (
                 <div className="text-xs text-slate-400 italic pt-3">No separate shipping address recorded.</div>
@@ -1280,7 +1654,7 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
                       {billing.addressLine2 && <div>{billing.addressLine2}</div>}
                       <div>{billing.city}, {billing.state} - <strong>{billing.pincode}</strong></div>
                       <div className="pt-1 text-[11px] text-slate-500">
-                        Contact: {billing.phone || order.shippingAddress?.phone} • {billing.email || order.shippingAddress?.email}
+                        Contact: {formatIndianPhone(billing.phone || order.shippingAddress?.phone)} • {billing.email || order.shippingAddress?.email}
                       </div>
                     </div>
                   ) : (
@@ -1334,37 +1708,26 @@ export default function AdminOrderDetailView({ orderId: initialOrderId }) {
         <div className="flex justify-end pt-4">
           <div className="w-full sm:w-80 bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-2.5 text-xs">
             <div className="flex items-center justify-between text-slate-600">
-              <span>Subtotal (Excl. Taxes)</span>
+              <span>Subtotal (Incl. Taxes)</span>
               <span className="font-semibold text-slate-900">{formatPrice(subtotal)}</span>
             </div>
 
-            {/* Applied Promotional Coupon Discount */}
-            {(() => {
-              const explicitDisc = order.discountAmount !== undefined && order.discountAmount !== null ? parseFloat(order.discountAmount) : 0;
-              const couponCode = order.couponCode;
-              // Detect implicit discount if total is less than subtotal * 1.18
-              const diff = subtotal > 0 && grandTotal > 0 ? (subtotal * 1.18 - grandTotal) : 0;
-              const implicitDisc = diff > 5 ? Math.round(diff / 1.18) : 0;
-              const finalDisc = explicitDisc > 0 ? explicitDisc : implicitDisc;
-              const displayCode = couponCode || (finalDisc > 0 ? 'FLAT10%' : '');
+            {/* Coupon discount — only when one was actually applied to this order */}
+            {parseFloat(order.discountAmount || 0) > 0 && (
+              <div className="flex items-center justify-between text-emerald-700 font-semibold">
+                <span className="flex items-center gap-1">
+                  <Tag className="w-3.5 h-3.5 text-emerald-600" /> Coupon Discount{order.couponCode ? ` (${order.couponCode})` : ''}
+                </span>
+                <span>- {formatPrice(order.discountAmount)}</span>
+              </div>
+            )}
 
-              if (finalDisc > 0 || displayCode) {
-                return (
-                  <div className="flex items-center justify-between text-emerald-700 font-semibold">
-                    <span className="flex items-center gap-1">
-                      <Tag className="w-3.5 h-3.5 text-emerald-600" /> Coupon Discount {displayCode ? `(${displayCode})` : ''}
-                    </span>
-                    <span>- {formatPrice(finalDisc > 0 ? finalDisc : 1500)}</span>
-                  </div>
-                );
-              }
-              return null;
-            })()}
-
-            <div className="flex items-center justify-between text-slate-600">
-              <span>GST 18% (Input Tax Credit)</span>
-              <span className="font-semibold text-slate-900">{formatPrice(taxAmount)}</span>
-            </div>
+            {parseFloat(order.paymentFee || 0) > 0 && (
+              <div className="flex items-center justify-between text-slate-600">
+                <span>{getPaymentFeeLabel(order.paymentMethod)}</span>
+                <span className="font-semibold text-slate-900">+ {formatPrice(order.paymentFee)}</span>
+              </div>
+            )}
             <div className="flex items-center justify-between text-slate-600">
               <span>Shipping & Handling</span>
               <span className="font-bold text-emerald-600">FREE DELIVERY</span>

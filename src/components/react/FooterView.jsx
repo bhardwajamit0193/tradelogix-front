@@ -4,6 +4,7 @@ import {
   DEFAULT_FOOTER_SETTINGS,
 } from '../../services/platformSettingsService.js';
 import Image from './common/Image.jsx';
+import { formatIndianPhone, toStoredIndianPhone } from '../../utils/phone.js';
 
 const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
 
@@ -82,14 +83,13 @@ export default function FooterView({ initialData = null }) {
   // Filter valid navigation columns that have a title or active links
   const validColumns = (rawColumns || [])
     .map((col) => {
-      const isCategoriesCol = (col?.title || '').trim().toLowerCase() === 'categories';
-      
       let links = Array.isArray(col?.links)
         ? col.links.filter((l) => l && l.label && String(l.label).trim() !== '')
         : [];
 
-      // If it is the Categories column and live categories are available, dynamically load them
-      if (isCategoriesCol && apiCategories.length > 0) {
+      // Only a column switched to "All shop categories" in Footer Settings lists the live categories;
+      // every other column (whatever its heading) shows exactly the links saved for it
+      if (col?.autoCategories === true && apiCategories.length > 0) {
         links = apiCategories.map((c) => ({
           label: c.name,
           url: `/shop?category=${encodeURIComponent(c.name)}`,
@@ -264,8 +264,8 @@ export default function FooterView({ initialData = null }) {
                 {footer.supportPhone && footer.supportPhone.trim() !== '' && (
                   <li className="flex items-start gap-2">
                     <span className="material-symbols-outlined text-[16px] text-brand-400 shrink-0 mt-0.5">phone</span>
-                    <a href={`tel:${footer.supportPhone}`} className="hover:text-brand-400 transition-colors">
-                      {footer.supportPhone}
+                    <a href={`tel:+${toStoredIndianPhone(footer.supportPhone)}`} className="hover:text-brand-400 transition-colors">
+                      {formatIndianPhone(footer.supportPhone)}
                     </a>
                   </li>
                 )}

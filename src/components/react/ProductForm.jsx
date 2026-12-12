@@ -9,6 +9,7 @@ import {
 import { getMockProducts, saveMockProduct, getWarehouses } from '../../utils/mockDb.js';
 import MediaLibraryModal from './MediaLibraryModal.jsx';
 import TiptapEditor from './TiptapEditor.jsx';
+import { getPlatformName } from '../../utils/brand.js';
 
 const API_URL = import.meta.env.PUBLIC_API_URL || 'http://localhost:6543';
 
@@ -24,6 +25,39 @@ const slugify = (text) => {
     .replace(/\-\-+/g, '-')
     .replace(/^-+/, '')
     .replace(/-+$/, '');
+};
+
+export const generatePrettySlug = (text, maxLength = 65) => {
+  if (!text) return '';
+  let cleanText = text.toString().trim();
+
+  // 1. If title contains spec delimiters like ',', '|', ';', or parentheses '(...)'
+  // Extract primary product identifier (e.g. before first delimiter)
+  const delimiterMatch = cleanText.split(/[,|;(\[]/);
+  if (delimiterMatch && delimiterMatch.length > 1) {
+    const primaryPart = delimiterMatch[0].trim();
+    if (primaryPart.length >= 5 && primaryPart.includes(' ')) {
+      cleanText = primaryPart;
+    }
+  }
+
+  // 2. Sluggify base text
+  let slug = slugify(cleanText);
+
+  // 3. If still longer than maxLength, truncate cleanly at word/hyphen boundary
+  if (slug.length > maxLength) {
+    const truncated = slug.substring(0, maxLength);
+    const lastDash = truncated.lastIndexOf('-');
+    if (lastDash > 20) {
+      slug = truncated.substring(0, lastDash);
+    } else {
+      slug = truncated;
+    }
+  }
+
+  // 4. Strip trailing/leading hyphens
+  slug = slug.replace(/^-+/, '').replace(/-+$/, '');
+  return slug || slugify(text);
 };
 
 export default function ProductForm({ productId }) {
@@ -244,8 +278,8 @@ export default function ProductForm({ productId }) {
     const fetchCategoriesAndTags = async () => {
       try {
         const [catRes, tagRes] = await Promise.all([
-          fetchWithAuth(`${API_URL}/api/admin/categories`),
-          fetchWithAuth(`${API_URL}/api/admin/tags`)
+          fetchWithAuth(`${API_URL}/api/logix-portal/categories`),
+          fetchWithAuth(`${API_URL}/api/logix-portal/tags`)
         ]);
 
         if (catRes.ok) {
@@ -354,7 +388,7 @@ export default function ProductForm({ productId }) {
     // Persist category to backend
     try {
       const token = getAuthToken();
-      await fetch(`${API_URL}/api/admin/categories`, {
+      await fetch(`${API_URL}/api/logix-portal/categories`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -422,7 +456,7 @@ export default function ProductForm({ productId }) {
         try {
           let product = null;
           try {
-            const res = await fetchWithAuth(`${API_URL}/api/admin/products/${productId}`);
+            const res = await fetchWithAuth(`${API_URL}/api/logix-portal/products/${productId}`);
             if (res.ok) {
               const json = await res.json();
               product = json.data || json;
@@ -532,7 +566,7 @@ export default function ProductForm({ productId }) {
           // Load warehouses list dynamically
           let activeWarehouses = availableWarehouses;
           try {
-            const res = await fetchWithAuth(`${API_URL}/api/admin/warehouses`);
+            const res = await fetchWithAuth(`${API_URL}/api/logix-portal/warehouses`);
             if (res.ok) {
               const json = await res.json();
               const list = json.data || json;
@@ -587,7 +621,7 @@ export default function ProductForm({ productId }) {
       const fetchAndSetEmptyWarehouses = async () => {
         let activeWarehouses = availableWarehouses;
         try {
-          const res = await fetch(`${API_URL}/api/admin/warehouses`);
+          const res = await fetch(`${API_URL}/api/logix-portal/warehouses`);
           if (res.ok) {
             const json = await res.json();
             const list = json.data || json;
@@ -656,11 +690,11 @@ export default function ProductForm({ productId }) {
     setPrices(updated);
   };
 
-  // Auto-fill slug from name typing
+  // Auto-fill slug from name typing using pretty SEO slug
   const handleNameInputChange = (val) => {
     setName(val);
     if (!isEditingMode && !isSlugManuallyEdited) {
-      setSlug(slugify(val));
+      setSlug(generatePrettySlug(val));
     }
   };
 
@@ -735,10 +769,38 @@ export default function ProductForm({ productId }) {
       toast.error('Product SKU is required.');
       return;
     }
-    const defaultPrice = prices.find(p => p.priceGroup === 'Default')?.price;
-    if (!defaultPrice) {
-      toast.error('Default base price is required.');
-      return;
+    // Validate B2B group pricing & slabs before hitting the API (all groups are required)
+    const isValidPrice = (v) => /^\d+(\.\d+)?$/.test(String(v ?? '').trim());
+    for (const pr of prices) {
+      const price = String(pr.price ?? '').trim();
+      const compareAt = String(pr.compare_at_price ?? '').trim();
+
+      if (!price) {
+        toast.error(`${pr.priceGroup} price is required.`);
+        return;
+      }
+      if (!isValidPrice(price)) {
+        toast.error(`${pr.priceGroup} price must be a valid number.`);
+        return;
+      }
+      if (compareAt && !isValidPrice(compareAt)) {
+        toast.error(`${pr.priceGroup} compare-at price must be a valid number.`);
+        return;
+      }
+      for (const [i, t] of (pr.tiers || []).entries()) {
+        if (!String(t.price ?? '').trim()) {
+          toast.error(`${pr.priceGroup} slab #${i + 1}: price is required (or remove the slab).`);
+          return;
+        }
+        if (!isValidPrice(t.price)) {
+          toast.error(`${pr.priceGroup} slab #${i + 1}: price must be a valid number.`);
+          return;
+        }
+        if (!t.minQuantity || t.minQuantity < 1) {
+          toast.error(`${pr.priceGroup} slab #${i + 1}: minimum quantity must be at least 1.`);
+          return;
+        }
+      }
     }
 
     setIsSavingForm(true);
@@ -786,11 +848,11 @@ export default function ProductForm({ productId }) {
         warehouseName: ws.warehouseName || ws.warehouseCode,
         stock: ws.stock || 0
       })),
-      prices: prices.filter(p => p.price !== '').map(p => ({
+      prices: prices.filter(p => String(p.price ?? '').trim() !== '').map(p => ({
         priceGroup: p.priceGroup,
-        price: p.price,
-        compare_at_price: p.compare_at_price || undefined,
-        tiers: p.tiers ? p.tiers.filter(t => t.price !== '') : []
+        price: String(p.price).trim(),
+        compare_at_price: String(p.compare_at_price ?? '').trim() || undefined,
+        tiers: p.tiers ? p.tiers.map(t => ({ minQuantity: t.minQuantity, price: String(t.price).trim() })) : []
       })),
       pricingConfigurations: [
         {
@@ -815,19 +877,20 @@ export default function ProductForm({ productId }) {
     try {
       const method = isEditingMode ? 'PATCH' : 'POST';
       const endpoint = isEditingMode
-        ? `${API_URL}/api/admin/products/${productId}`
-        : `${API_URL}/api/admin/products`;
+        ? `${API_URL}/api/logix-portal/products/${productId}`
+        : `${API_URL}/api/logix-portal/products`;
 
-      try {
-        await fetchWithAuth(endpoint, {
-          method,
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(savedProd),
-        });
-      } catch (apiErr) {
-        console.warn('API sync failed, falling back to local store:', apiErr);
+      const res = await fetchWithAuth(endpoint, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(savedProd),
+      });
+
+      const result = await res.json().catch(() => null);
+      if (!res.ok || result?.success === false) {
+        throw new Error(result?.message || `Failed to save product (HTTP ${res.status})`);
       }
 
       saveMockProduct(savedProd);
@@ -839,7 +902,7 @@ export default function ProductForm({ productId }) {
       });
 
       setTimeout(() => {
-        window.location.href = '/admin/products';
+        window.location.href = '/logix-portal/products';
       }, 1200);
     } catch (err) {
       console.error(err);
@@ -911,7 +974,7 @@ export default function ProductForm({ productId }) {
         <div className="text-xs font-bold text-slate-700">Failed to load product details</div>
         <div className="text-[11px] text-slate-400 mb-2">{error}</div>
         <a
-          href="/admin/products"
+          href="/logix-portal/products"
           className="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700 transition-colors flex items-center gap-1.5"
         >
           <ChevronLeft className="w-3.5 h-3.5" /> Back to Catalog
@@ -927,7 +990,7 @@ export default function ProductForm({ productId }) {
         <div className="flex items-center justify-between border-b border-slate-200 pb-4">
           <div className="flex items-center gap-3">
             <a
-              href="/admin/products"
+              href="/logix-portal/products"
               className="p-2 rounded-xl bg-slate-100 border border-slate-200 text-slate-500 hover:text-slate-800 transition-colors shadow-sm"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -936,13 +999,12 @@ export default function ProductForm({ productId }) {
               <h2 className="text-lg font-bold text-slate-800 font-display">
                 {isEditingMode ? 'Edit Product' : 'Add Product'}
               </h2>
-              <div className="text-xs text-slate-400">Shopify-style B2B Inventory & Catalog Panel</div>
             </div>
           </div>
 
           <div className="flex items-center gap-3">
             <a
-              href="/admin/products"
+              href="/logix-portal/products"
               className="px-4 py-2 border border-slate-300 bg-white hover:bg-slate-50 rounded-xl text-xs font-semibold transition-all shadow-sm"
             >
               Cancel
@@ -1038,6 +1100,22 @@ export default function ProductForm({ productId }) {
                       >
                         Edit
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pretty = generatePrettySlug(name);
+                          if (pretty) {
+                            setSlug(pretty);
+                            setSlugInputValue(pretty);
+                            setIsSlugManuallyEdited(true);
+                            toast.success('Clean SEO slug generated!');
+                          }
+                        }}
+                        className="px-2 py-0.5 border border-emerald-600 text-emerald-600 hover:bg-emerald-50 rounded text-[10px] font-bold transition-colors cursor-pointer flex items-center gap-1"
+                        title="Auto-generate clean SEO slug from product title"
+                      >
+                        <Sparkles className="w-2.5 h-2.5" /> Auto SEO
+                      </button>
                     </div>
                   ) : (
                     <div className="flex items-center gap-1.5">
@@ -1049,6 +1127,17 @@ export default function ProductForm({ productId }) {
                         className="px-2 py-0.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-emerald-600 font-mono w-48 bg-white"
                       />
                       <span className="font-mono text-slate-400">/</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pretty = generatePrettySlug(name);
+                          if (pretty) setSlugInputValue(pretty);
+                        }}
+                        className="px-2 py-0.5 border border-emerald-600 text-emerald-600 hover:bg-emerald-50 rounded text-[10px] font-bold transition-colors cursor-pointer flex items-center gap-1"
+                        title="Auto-fill with clean SEO slug"
+                      >
+                        <Sparkles className="w-2.5 h-2.5" /> Auto SEO
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1172,7 +1261,7 @@ export default function ProductForm({ productId }) {
                   </h3>
 
                   <div className="flex items-center gap-2">
-                    <span className="text-xs text-slate-500">Physical product</span>
+                    <span className="text-xs text-slate-500" title="Turn off for digital products, software and licences: no shipping, and no minimum order amount">Physical product</span>
                     <label className="relative inline-flex items-center cursor-pointer">
                       <input
                         type="checkbox"
@@ -1649,7 +1738,7 @@ export default function ProductForm({ productId }) {
                     https://tradelogix.in/shop/{slug || 'product-handle'}
                   </div>
                   <div className="text-sm font-semibold text-blue-700 hover:underline cursor-pointer">
-                    {metaTitle || (name ? `${name} | TradeLogix Wholesale` : 'Product Title | TradeLogix Wholesale')}
+                    {metaTitle || (name ? `${name} | ${getPlatformName()} Wholesale` : `Product Title | ${getPlatformName()} Wholesale`)}
                   </div>
                   <div className="text-xs text-slate-600 leading-relaxed line-clamp-2">
                     {metaDescription || description?.replace(/<[^>]*>/g, '').substring(0, 150) || 'Discover wholesale OEM hardware with bulk tier discount pricing, instant GST invoicing, and express pan-India dispatch.'}
@@ -1927,7 +2016,7 @@ export default function ProductForm({ productId }) {
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-slate-600 block">Tags</label>
                     <a
-                      href="/admin/products/tags"
+                      href="/logix-portal/products/tags"
                       target="_blank"
                       rel="noreferrer"
                       className="text-[11px] font-semibold text-brand-600 hover:text-brand-700 hover:underline inline-flex items-center gap-1"
@@ -2080,7 +2169,7 @@ export default function ProductForm({ productId }) {
                   type="text"
                   value={metaTitle}
                   onChange={(e) => setMetaTitle(e.target.value)}
-                  placeholder={name ? `${name} | TradeLogix Wholesale` : 'e.g. Flagship 240Hz Curved OLED Gaming Monitor | TradeLogix'}
+                  placeholder={name ? `${name} | ${getPlatformName()} Wholesale` : 'e.g. Flagship 240Hz Curved OLED Gaming Monitor | TradeLogix'}
                   className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:bg-white transition-all"
                 />
               </div>
@@ -2209,7 +2298,7 @@ export default function ProductForm({ productId }) {
                     <span className="text-slate-800 font-mono">{slug || 'product-handle'}</span>
                   </div>
                   <div className="text-sm text-blue-700 font-medium hover:underline cursor-pointer leading-tight">
-                    {metaTitle || (name ? `${name} | TradeLogix Wholesale` : 'Product Title | TradeLogix Wholesale')}
+                    {metaTitle || (name ? `${name} | ${getPlatformName()} Wholesale` : `Product Title | ${getPlatformName()} Wholesale`)}
                   </div>
                   <div className="text-[11px] text-slate-600 leading-relaxed line-clamp-3">
                     {metaDescription || description?.replace(/<[^>]*>/g, '').substring(0, 140) || 'Direct B2B wholesale hardware catalog item with volume discount price tiers and verified GST ITC invoices.'}
@@ -2245,7 +2334,7 @@ export default function ProductForm({ productId }) {
                       tradelogix.in
                     </div>
                     <div className="text-xs font-bold text-slate-800 line-clamp-1">
-                      {metaTitle || (name ? `${name} | TradeLogix Wholesale` : 'Product Title | TradeLogix Wholesale')}
+                      {metaTitle || (name ? `${name} | ${getPlatformName()} Wholesale` : `Product Title | ${getPlatformName()} Wholesale`)}
                     </div>
                     <div className="text-[11px] text-slate-500 line-clamp-2 leading-relaxed">
                       {metaDescription || description?.replace(/<[^>]*>/g, '').substring(0, 120) || 'Direct B2B wholesale hardware catalog item with volume discount price tiers.'}

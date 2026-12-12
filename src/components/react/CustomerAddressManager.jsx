@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { useStore } from '@nanostores/react';
 import { userStore } from '../../store/authStore.js';
-import { fetchCustomerAddressesApi, saveCustomerAddressApi } from '../../services/customerService.js';
+import { fetchCustomerAddressesApi, saveCustomerAddressApi, fetchCustomerProfileApi } from '../../services/customerService.js';
 import PhoneInputField from './PhoneInputField.jsx';
+import { isValidIndianMobile } from '../../utils/phone.js';
 import { lookupPincode, INDIAN_STATES } from '../../services/pincodeService.js';
 import {
   MapPin,
@@ -137,12 +138,20 @@ export default function CustomerAddressManager() {
               pincode: bill.pincode || '',
             });
           }
-        } else if (user) {
+        } else if (user?.isLoggedIn) {
+          // No saved address yet: start from the business address captured at registration (GST lookup
+          // or manual entry) on the customer profile
+          const profile = await fetchCustomerProfileApi(user?.accessToken);
           setShippingForm((prev) => ({
             ...prev,
-            name: user.name || user.firmName || '',
-            phone: user.mobileNumber || user.mobile || '',
-            email: user.email || '',
+            name: profile?.firmName || profile?.ownerName || user.name || '',
+            phone: profile?.mobileNumber || '',
+            email: profile?.email || user.email || '',
+            addressLine1: profile?.address || prev.addressLine1 || '',
+            city: profile?.city || prev.city || '',
+            state: profile?.state || prev.state || '',
+            pincode: profile?.pincode || prev.pincode || '',
+            country: 'India',
           }));
         }
       } catch (e) {
@@ -156,6 +165,10 @@ export default function CustomerAddressManager() {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (!isValidIndianMobile(shippingForm.phone) || (!isBillingSame && !isValidIndianMobile(billingForm.phone))) {
+      toast.error('Please enter a valid 10-digit mobile number for each address.');
+      return;
+    }
     setSaving(true);
 
     try {
@@ -234,11 +247,10 @@ export default function CustomerAddressManager() {
               />
             </div>
 
-            {/* Phone with react-phone-input-2 */}
+            {/* Phone (+91, 10 digits) */}
             <div className="space-y-1.5">
               <label className="font-bold text-slate-700">Phone Number *</label>
               <PhoneInputField
-                country={'in'}
                 value={shippingForm.phone}
                 onChange={(phone) => setShippingForm({ ...shippingForm, phone })}
                 inputClass="!w-full !h-11 !text-xs !bg-slate-50 !rounded-xl !border-slate-200 font-medium"
@@ -399,11 +411,10 @@ export default function CustomerAddressManager() {
                 />
               </div>
 
-              {/* Phone with react-phone-input-2 */}
+              {/* Phone (+91, 10 digits) */}
               <div className="space-y-1.5">
                 <label className="font-bold text-slate-700">Accounts Phone Number *</label>
                 <PhoneInputField
-                  country={'in'}
                   value={billingForm.phone}
                   onChange={(phone) => setBillingForm({ ...billingForm, phone })}
                   inputClass="!w-full !h-11 !text-xs !bg-slate-50 !rounded-xl !border-slate-200 font-medium"

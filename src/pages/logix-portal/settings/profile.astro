@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import AdminProfileSettings from '../../../components/react/AdminProfileSettings.jsx';
+---
+
+<AdminLayout
+  title="Admin Profile | TradeLogix Studio"
+  headerTitle="Admin Profile"
+  headerSubtitle="Your administrator account and sign-in password"
+>
+  <AdminProfileSettings client:load />
+</AdminLayout>

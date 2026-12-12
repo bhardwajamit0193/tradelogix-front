@@ -1,4 +1,6 @@
 ---
+import { getPlatformName } from '../../utils/brand.js';
+const platformName = getPlatformName();
 import { Image } from 'astro:assets';
 import logoImg from '../../assets/logo.jpeg';
 
@@ -14,6 +16,11 @@ const navItems = [
     label: 'My Purchase Orders',
     path: '/dashboard/orders',
     icon: 'M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z',
+  },
+  {
+    label: 'My Cart Links',
+    path: '/dashboard/cart-links',
+    icon: 'M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1',
   },
   {
     label: 'Business Profile',
@@ -48,10 +55,10 @@ const navItems = [
   <div class="p-5 sm:p-6 space-y-6 flex-1 overflow-y-auto custom-sidebar-scroll">
     <!-- Brand Header with Close Button on Mobile -->
     <div class="flex items-center justify-between">
-      <a href="/dashboard" class="flex items-center gap-3">
+      <a href="/" class="flex items-center gap-3" aria-label={`${platformName} home`}>
         <Image
           src={logoImg}
-          alt="TradeLogix Logo"
+          alt={`${platformName} Logo`}
           loading="eager"
           class="h-12 w-auto object-contain rounded-lg hover:scale-105 transition-transform"
         />

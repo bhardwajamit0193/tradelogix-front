@@ -32,7 +32,7 @@ const currentPath = Astro.url.pathname;
       } catch (e) {
         console.error(e);
       }
-      window.location.href = '/admin/login';
+      window.location.href = '/logix-portal/login';
     }
     checkAdminAuth();
     document.addEventListener('astro:page-load', checkAdminAuth);

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
 import { confirmDialog } from '../../utils/dialogs.js';
+import { apiDelete, deleteEach } from '../../utils/apiDelete.js';
 import { Trash2, Search, RefreshCw, Bookmark, X, Pencil } from 'lucide-react';
 import { getBrands, saveBrand, deleteBrand, getMockProducts } from '../../utils/mockDb.js';
 import { userStore } from '../../store/authStore.js';
@@ -35,7 +36,7 @@ export default function BrandManager() {
   const load = useCallback(async () => {
     try {
       const token = getAuthToken();
-      const res = await fetch(`${API_URL}/api/admin/brands`, {
+      const res = await fetch(`${API_URL}/api/logix-portal/brands`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (res.ok) {
@@ -87,7 +88,7 @@ export default function BrandManager() {
 
     try {
       const token = getAuthToken();
-      await fetch(`${API_URL}/api/admin/brands`, {
+      await fetch(`${API_URL}/api/logix-portal/brands`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -134,7 +135,7 @@ export default function BrandManager() {
 
     try {
       const token = getAuthToken();
-      await fetch(`${API_URL}/api/admin/brands/${editModal.id}`, {
+      await fetch(`${API_URL}/api/logix-portal/brands/${editModal.id}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -164,13 +165,11 @@ export default function BrandManager() {
     if (!ok) return;
 
     try {
-      const token = getAuthToken();
-      await fetch(`${API_URL}/api/admin/brands/${brandId}`, {
-        method: 'DELETE',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-    } catch {
-      // fallback
+      await apiDelete(`${API_URL}/api/logix-portal/brands/${brandId}`, getAuthToken());
+    } catch (err) {
+      toast.error(err.message);
+      load();
+      return;
     }
     deleteBrand(brandId);
     setSelected(prev => prev.filter(id => id !== brandId));
@@ -189,20 +188,13 @@ export default function BrandManager() {
     });
     if (!ok) return;
 
-    for (const id of selected) {
-      try {
-        const token = getAuthToken();
-        await fetch(`${API_URL}/api/admin/brands/${id}`, {
-          method: 'DELETE',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-      } catch {
-        // fallback
-      }
+    const { deleted, failed, firstError } = await deleteEach(selected, async (id) => {
+      await apiDelete(`${API_URL}/api/logix-portal/brands/${id}`, getAuthToken());
       deleteBrand(id);
-    }
-    toast.success(`Deleted ${selected.length} brands.`);
-    setSelected([]);
+    });
+    if (deleted.length) toast.success(`Deleted ${deleted.length} brands.`);
+    if (failed.length) toast.error(`Could not delete ${failed.length}: ${firstError}`);
+    setSelected(failed);
     load();
   };
 

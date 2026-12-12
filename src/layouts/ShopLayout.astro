@@ -3,6 +3,7 @@ import BaseLayout from './BaseLayout.astro';
 import Navbar from '../components/common/Navbar.astro';
 import Footer from '../components/common/Footer.astro';
 import CartDrawer from '../components/react/CartDrawer.jsx';
+import MobileBottomNav from '../components/react/MobileBottomNav.jsx';
 
 export interface Props {
   title?: string;
@@ -20,8 +21,10 @@ const props = Astro.props;
       <slot />
     </main>
     <Footer />
+    <!-- Phones: app-style bottom tab bar -->
+    <MobileBottomNav client:load currentPath={Astro.url.pathname} />
   </div>
 
-  <!-- React Island: Interactive Slide-out Shopping Cart Drawer -->
-  <CartDrawer client:load transition:persist />
+  <!-- React Island: Interactive Slide-out Shopping Cart Drawer (hydrated on idle) -->
+  <CartDrawer client:idle transition:persist />
 </BaseLayout>

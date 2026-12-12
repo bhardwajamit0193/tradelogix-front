@@ -55,6 +55,7 @@ export async function updateCustomerProfileApi(explicitToken, payload) {
     `${API_URL}/customers/profile`,
   ];
 
+  let refused = null;
   for (const url of endpoints) {
     try {
       const res = await fetchWithAuth(url, {
@@ -68,9 +69,15 @@ export async function updateCustomerProfileApi(explicitToken, payload) {
         const data = await res.json();
         return data.data || data;
       }
+      if (res.status === 400) {
+        const data = await res.json().catch(() => null);
+        refused = new Error(data?.message || 'Please check your details and try again.');
+      }
     } catch (e) {}
+    // The server refused the details (e.g. an email already in use): show why
+    if (refused) throw refused;
   }
-  return null;
+  throw new Error('Could not save your profile. Please try again.');
 }
 
 /**
@@ -205,8 +212,6 @@ export async function sendPhoneChangeOtpApi(mobileNumber) {
     `${API_URL}/api/dashboard/change-phone/send-otp`,
     `${API_URL}/api/customers/change-phone/send-otp`,
     `${API_URL}/customers/change-phone/send-otp`,
-    `${API_URL}/api/auth/otp/send`,
-    `${API_URL}/auth/otp/send`,
   ];
   for (const url of endpoints) {
     try {
@@ -256,7 +261,9 @@ export async function verifyAndUpdatePhoneApi(explicitToken, newMobileNumber, ot
 
       const json = await res.json();
       if (!res.ok) {
-        throw new Error(json.message || 'Failed to update mobile number');
+        const error = new Error(json.message || 'Failed to update mobile number');
+        error.errorCode = json.errorCode;
+        throw error;
       }
 
       // Update local auth store state with the new verified mobile number

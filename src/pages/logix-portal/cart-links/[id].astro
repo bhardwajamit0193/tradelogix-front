@@ -1,0 +1,14 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import CartLinkDetail from '../../../components/react/CartLinkDetail.jsx';
+
+const { id } = Astro.params;
+---
+
+<AdminLayout
+  title="Cart Link Details | TradeLogix Studio"
+  headerTitle="Cart Link Details"
+  headerSubtitle="The link, its customer and products, and whether it has been opened"
+>
+  <CartLinkDetail linkId={id} client:load />
+</AdminLayout>

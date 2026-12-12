@@ -8,9 +8,11 @@ import {
   removeFromCart,
   cartSubtotal,
   getAvailableStock,
+  needsMinimumOrder,
   enrichCartItemsWithTiers,
 } from '../../store/cartStore.js';
 import { X, ShoppingCart, Plus, Minus, Trash2, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
+import QuantityInput from './QuantityInput.jsx';
 import Image from './common/Image.jsx';
 import { fetchPlatformSettingsApi } from '../../services/platformSettingsService.js';
 
@@ -28,7 +30,8 @@ export default function CartDrawer() {
     enrichCartItemsWithTiers();
   }, [isOpen]);
 
-  const minOrderEnabled = platformSettings ? platformSettings.minOrderAmountEnabled !== false : true;
+  // Digital-only carts have no minimum
+  const minOrderEnabled = (platformSettings ? platformSettings.minOrderAmountEnabled !== false : true) && needsMinimumOrder(items);
   const minOrderAmount = platformSettings ? (parseFloat(platformSettings.minOrderAmount) || 5000) : 5000;
   const isBelowMinOrder = minOrderEnabled && subtotal < minOrderAmount;
   const remainingAmount = Math.max(0, minOrderAmount - subtotal);
@@ -44,26 +47,27 @@ export default function CartDrawer() {
         onClick={() => toggleCart(false)}
       />
 
-      <div className="fixed inset-y-0 right-0 max-w-full flex pl-10">
-        <div className="w-screen max-w-md bg-white border-l border-slate-200 flex flex-col shadow-2xl">
+      <div className="fixed inset-y-0 right-0 flex w-full sm:w-auto sm:max-w-full sm:pl-10">
+        <div className="w-full sm:w-screen sm:max-w-md h-full bg-white border-l border-slate-200 flex flex-col shadow-2xl">
           {/* Header */}
-          <div className="p-6 border-b border-slate-200 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-brand-50 text-brand-600 border border-brand-100">
+          <div className="px-4 py-4 sm:p-6 border-b border-slate-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="p-2 rounded-xl bg-brand-50 text-brand-600 border border-brand-100 shrink-0">
                 <ShoppingCart className="w-5 h-5" />
               </div>
-              <h2 className="font-display font-bold text-xl text-slate-900">Your Shopping Cart</h2>
+              <h2 className="font-display font-bold text-lg sm:text-xl text-slate-900 truncate">Your Shopping Cart</h2>
             </div>
             <button
               onClick={() => toggleCart(false)}
-              className="p-2 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-all"
+              aria-label="Close cart"
+              className="p-2 rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-all shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
 
           {/* Items List */}
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3 sm:space-y-4">
             {items.length === 0 ? (
               <div className="text-center py-16 space-y-4">
                 <div className="w-16 h-16 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto text-slate-400">
@@ -89,15 +93,26 @@ export default function CartDrawer() {
                 return (
                   <div
                     key={`${item.id}-${item.variant}`}
-                    className="glass-panel p-3.5 rounded-2xl flex items-center gap-3 border border-slate-200 bg-slate-50/80 hover:border-slate-300 transition-all"
+                    className="glass-panel p-3 sm:p-3.5 rounded-2xl flex items-start gap-3 border border-slate-200 bg-slate-50/80 hover:border-slate-300 transition-all"
                   >
                     <Image
                       src={item.image || item.featuredImage}
                       alt={item.name}
-                      className="w-16 h-16 rounded-xl object-cover border border-slate-200 shrink-0 bg-white"
+                      className="w-16 h-16 rounded-xl object-contain border border-slate-200 shrink-0 bg-white"
                     />
                     <div className="flex-1 min-w-0">
-                      <h4 className="text-sm font-semibold text-slate-900 truncate">{item.name}</h4>
+                      <div className="flex items-start justify-between gap-2">
+                        <h4 className="text-sm font-semibold text-slate-900 leading-snug line-clamp-2">{item.name}</h4>
+                        {/* Remove Button */}
+                        <button
+                          onClick={() => removeFromCart(item.id, item.variant)}
+                          className="p-1 -mt-0.5 -mr-0.5 text-slate-400 hover:text-rose-500 transition-colors shrink-0"
+                          title="Remove item"
+                          aria-label="Remove item"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                       {item.variant && item.variant.toLowerCase() !== 'default' && (
                         <p className="text-[11px] text-slate-500">Variant: {item.variant}</p>
                       )}
@@ -111,9 +126,7 @@ export default function CartDrawer() {
                             <span className="text-[10px] text-slate-400 line-through">
                               ₹{Number(item.basePrice).toLocaleString('en-IN')}
                             </span>
-                            <span className="text-[9px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                              Wholesale Tier Applied
-                            </span>
+                        
                           </>
                         )}
                       </div>
@@ -143,10 +156,9 @@ export default function CartDrawer() {
                           Only {maxStock} left in stock
                         </p>
                       )}
-                    </div>
 
                     {/* Quantity Modifiers */}
-                    <div className="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-slate-200 shrink-0">
+                    <div className="mt-2 inline-flex items-center gap-1.5 bg-white p-1 rounded-xl border border-slate-200">
                       <button
                         onClick={() => updateQuantity(item.id, item.variant, item.quantity - 1)}
                         className="p-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
@@ -154,7 +166,13 @@ export default function CartDrawer() {
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
-                      <span className="w-6 text-center text-xs font-bold text-slate-900">{item.quantity}</span>
+                      <QuantityInput
+                        value={item.quantity}
+                        max={maxStock}
+                        onCommit={(n) => updateQuantity(item.id, item.variant, n)}
+                        maxMessage={(n) => `Only ${n} available in stock for "${item.name}".`}
+                        className="w-10 py-0.5 text-xs font-bold text-slate-900"
+                      />
                       <button
                         onClick={() => updateQuantity(item.id, item.variant, item.quantity + 1)}
                         disabled={isMaxReached}
@@ -167,15 +185,7 @@ export default function CartDrawer() {
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
-
-                    {/* Remove Button */}
-                    <button
-                      onClick={() => removeFromCart(item.id, item.variant)}
-                      className="p-1.5 text-slate-400 hover:text-rose-500 transition-colors shrink-0"
-                      title="Remove item"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    </div>
                   </div>
                 );
               })
@@ -184,7 +194,7 @@ export default function CartDrawer() {
 
           {/* Footer Summary */}
           {items.length > 0 && (
-            <div className="p-6 border-t border-slate-200 bg-white space-y-4">
+            <div className="p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-slate-200 bg-white space-y-3 sm:space-y-4">
               {/* Price Breakdown */}
               <div className="space-y-1.5 text-xs text-slate-500">
                 <div className="flex justify-between">
@@ -207,7 +217,7 @@ export default function CartDrawer() {
                     ? 'bg-amber-50/90 border-amber-200 text-amber-900'
                     : 'bg-emerald-50/90 border-emerald-200 text-emerald-900'
                   }`}>
-                  <div className="flex items-center justify-between font-bold mb-1.5">
+                  <div className="flex items-center justify-between gap-2 font-bold mb-1.5">
                     <span className="flex items-center gap-1.5">
                       {isBelowMinOrder ? (
                         <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
@@ -216,7 +226,7 @@ export default function CartDrawer() {
                       )}
                       <span>Minimum Wholesale Order: ₹{minOrderAmount.toLocaleString('en-IN')}</span>
                     </span>
-                    <span className="text-[11px] font-mono">
+                    <span className="text-[11px] font-mono shrink-0">
                       {isBelowMinOrder ? `${minProgressPct}%` : '✓ Met'}
                     </span>
                   </div>

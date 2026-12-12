@@ -1,15 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import { useStore } from '@nanostores/react';
-import { cartItems, cartSubtotal, clearCart } from '../../store/cartStore.js';
+import { cartItems, cartSubtotal, clearCart, needsMinimumOrder } from '../../store/cartStore.js';
 import { userStore } from '../../store/authStore.js';
-import { createOrder } from '../../services/orderService.js';
+import { createOrder, verifyRazorpayPaymentApi, HDFC_CHECKOUT_KEY } from '../../services/orderService.js';
 import { saveAddress, fetchCustomerAddressesApi } from '../../services/addressService.js';
+import { fetchCustomerProfileApi } from '../../services/customerService.js';
 import { getPaymentSettings, fetchPaymentSettingsApi } from '../../services/paymentSettingsService.js';
 import { fetchPlatformSettingsApi } from '../../services/platformSettingsService.js';
 import { validateCouponApi, fetchAvailableCouponsApi } from '../../services/couponService.js';
 import { formatPrice } from '../../utils/formatters.js';
 import PhoneInputField from './PhoneInputField.jsx';
+import { formatIndianPhone, isValidIndianMobile } from '../../utils/phone.js';
+import { getPaymentFeeLabel, isCodMethod } from '../../utils/paymentFee.js';
 import { lookupPincode, INDIAN_STATES } from '../../services/pincodeService.js';
 import {
   Truck,
@@ -31,6 +34,10 @@ import {
   ChevronUp,
   FileText,
 } from 'lucide-react';
+import { getPlatformName } from '../../utils/brand.js';
+
+// sessionStorage key for the in-progress checkout (step + entered details), cleared when the order is placed
+const CHECKOUT_DRAFT_KEY = 'tradelogix_checkout_draft';
 
 export default function CheckoutStepper() {
   const items = useStore(cartItems);
@@ -120,6 +127,8 @@ export default function CheckoutStepper() {
   // Payment Gateway Settings
   const [paymentSettings, setPaymentSettings] = useState(getPaymentSettings());
   const [isPartialCodAllowed, setIsPartialCodAllowed] = useState(true);
+  // Full COD is a per-customer permission ("COD Assign" on admin approval); hidden until confirmed
+  const [isCodAllowed, setIsCodAllowed] = useState(false);
 
   // Platform & Commerce Policy Settings
   const [platformSettings, setPlatformSettings] = useState(null);
@@ -129,7 +138,8 @@ export default function CheckoutStepper() {
     });
   }, []);
 
-  const minOrderEnabled = platformSettings ? platformSettings.minOrderAmountEnabled !== false : true;
+  // Digital-only orders have no minimum (the server applies the same rule)
+  const minOrderEnabled = (platformSettings ? platformSettings.minOrderAmountEnabled !== false : true) && needsMinimumOrder(items);
   const minOrderAmount = platformSettings ? (parseFloat(platformSettings.minOrderAmount) || 5000) : 5000;
   const isBelowMinOrder = minOrderEnabled && (rawSubtotal || 0) < minOrderAmount;
   const minOrderRemaining = Math.max(0, minOrderAmount - (rawSubtotal || 0));
@@ -142,9 +152,22 @@ export default function CheckoutStepper() {
 
   // Stepper state: 1 = Shipping, 2 = Billing & Remarks, 3 = Payment, 4 = Success
   const [step, setStep] = useState(1);
+
+  // Every step change (Continue, Back, step tabs, order confirmation) starts at the top of the page
+  const isFirstStepRender = useRef(true);
+  useEffect(() => {
+    if (isFirstStepRender.current) {
+      isFirstStepRender.current = false;
+      return;
+    }
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+  }, [step]);
   const [copiedField, setCopiedField] = useState(null);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [createdOrder, setCreatedOrder] = useState(null);
+  // Order already created on the server whose online payment hasn't completed yet (retry pays the same order)
+  const [pendingPaymentOrder, setPendingPaymentOrder] = useState(null);
   const [errors, setErrors] = useState({});
 
   // Shipping Address Form State
@@ -194,17 +217,62 @@ export default function CheckoutStepper() {
   // Order Remarks State
   const [orderRemarks, setOrderRemarks] = useState('');
 
-  // Payment Options State: 'Razorpay' | 'OfflineTransfer' | 'COD' | 'PartialCOD'
+  // Payment Options State: 'Razorpay' | 'HDFC' | 'OfflineTransfer' | 'COD' | 'PartialCOD'
   const [paymentMethod, setPaymentMethod] = useState('Razorpay');
   const [utrNumber, setUtrNumber] = useState('');
+  // Online payment split when the card surcharge is on: true = "Pay by Card", false = UPI/NetBanking/Wallet
+  const [payWithCard, setPayWithCard] = useState(false);
 
-  // Calculations (18% GST standard B2B)
+  // Checkout draft (this browser tab only): a page refresh returns to the same step with the same
+  // details. Removed once the order is placed. While a draft is restored, address auto-fill is skipped
+  // so it can't overwrite what the customer entered.
+  const restoredDraftRef = useRef(false);
+  const [draftReady, setDraftReady] = useState(false);
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(CHECKOUT_DRAFT_KEY);
+      const draft = raw ? JSON.parse(raw) : null;
+      if (draft && items && items.length > 0) {
+        if (draft.shippingForm) setShippingForm((prev) => ({ ...prev, ...draft.shippingForm }));
+        if (draft.billingForm) setBillingForm((prev) => ({ ...prev, ...draft.billingForm }));
+        if (typeof draft.isBillingSame === 'boolean') setIsBillingSame(draft.isBillingSame);
+        if (typeof draft.orderRemarks === 'string') setOrderRemarks(draft.orderRemarks);
+        if (draft.paymentMethod) setPaymentMethod(draft.paymentMethod);
+        if (typeof draft.payWithCard === 'boolean') setPayWithCard(draft.payWithCard);
+        if (draft.step === 2 || draft.step === 3) setStep(draft.step);
+        restoredDraftRef.current = true;
+      }
+    } catch (e) {
+      // storage unavailable (private mode) or bad data: start fresh
+    }
+    setDraftReady(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!draftReady) return;
+    try {
+      if (step >= 4) {
+        sessionStorage.removeItem(CHECKOUT_DRAFT_KEY);
+        return;
+      }
+      sessionStorage.setItem(
+        CHECKOUT_DRAFT_KEY,
+        JSON.stringify({ step, shippingForm, billingForm, isBillingSame, orderRemarks, paymentMethod, payWithCard }),
+      );
+    } catch (e) {
+      // storage unavailable: the checkout still works, it just won't survive a refresh
+    }
+  }, [draftReady, step, shippingForm, billingForm, isBillingSame, orderRemarks, paymentMethod, payWithCard]);
+
+  // Calculations (Product prices are inclusive of GST)
   const subtotal = rawSubtotal || 0;
-  const discountAmount = appliedCoupon ? (appliedCoupon.discountAmount || 0) : 0;
-  const discountedSubtotal = Math.max(0, subtotal - discountAmount);
-  const taxRate = 0.18;
-  const taxAmount = discountedSubtotal * taxRate;
-  const grandTotal = discountedSubtotal + taxAmount;
+  // Whole rupees, matching the server's round-off (backend orders.service placeOrder)
+  const discountedSubtotal = Math.max(0, Math.round(subtotal - (appliedCoupon ? (appliedCoupon.discountAmount || 0) : 0)));
+  const discountAmount = appliedCoupon ? Math.max(0, subtotal - discountedSubtotal) : 0;
+  // Tax is already included in product prices (18% GST standard)
+  const taxAmount = Math.round((discountedSubtotal - discountedSubtotal / 1.18) * 100) / 100;
+  const grandTotal = discountedSubtotal;
 
   // Fetch available coupons for current customer or guest
   useEffect(() => {
@@ -279,22 +347,17 @@ export default function CheckoutStepper() {
       const live = current || getPaymentSettings();
       setPaymentSettings(live);
       
-      if (paymentMethod === 'Razorpay' && !live.razorpayEnabled) {
-        if (live.offlineTransferEnabled) setPaymentMethod('OfflineTransfer');
-        else if (live.codEnabled) setPaymentMethod('COD');
-        else if (live.partialCodEnabled) setPaymentMethod('PartialCOD');
-      } else if (paymentMethod === 'OfflineTransfer' && !live.offlineTransferEnabled) {
-        if (live.razorpayEnabled) setPaymentMethod('Razorpay');
-        else if (live.codEnabled) setPaymentMethod('COD');
-        else if (live.partialCodEnabled) setPaymentMethod('PartialCOD');
-      } else if (paymentMethod === 'COD' && !live.codEnabled) {
-        if (live.razorpayEnabled) setPaymentMethod('Razorpay');
-        else if (live.offlineTransferEnabled) setPaymentMethod('OfflineTransfer');
-        else if (live.partialCodEnabled) setPaymentMethod('PartialCOD');
-      } else if (paymentMethod === 'PartialCOD' && !live.partialCodEnabled) {
-        if (live.razorpayEnabled) setPaymentMethod('Razorpay');
-        else if (live.offlineTransferEnabled) setPaymentMethod('OfflineTransfer');
-        else if (live.codEnabled) setPaymentMethod('COD');
+      // The selected method was switched off: move to the first one still on, in this order
+      const enabled = {
+        Razorpay: live.razorpayEnabled,
+        HDFC: live.hdfcEnabled,
+        OfflineTransfer: live.offlineTransferEnabled,
+        COD: live.codEnabled,
+        PartialCOD: live.partialCodEnabled,
+      };
+      if (!enabled[paymentMethod]) {
+        const next = Object.keys(enabled).find((method) => enabled[method]);
+        if (next) setPaymentMethod(next);
       }
     };
 
@@ -308,8 +371,32 @@ export default function CheckoutStepper() {
     return () => window.removeEventListener('tradelogix_payment_settings_updated', handleCustomEvent);
   }, [paymentMethod]);
 
+  // Load this customer's COD permissions (the server enforces them too)
+  useEffect(() => {
+    if (!user?.isLoggedIn) {
+      setIsCodAllowed(false);
+      return;
+    }
+    fetchCustomerProfileApi(user?.accessToken).then((profile) => {
+      setIsCodAllowed(profile?.isCodAllowed === true);
+      setIsPartialCodAllowed(profile ? profile.isPartialCodAllowed !== false : true);
+    });
+  }, [user?.isLoggedIn, user?.accessToken]);
+
+  // Never leave a payment method selected that this customer isn't allowed to use
+  useEffect(() => {
+    if ((paymentMethod === 'COD' && !isCodAllowed) || (paymentMethod === 'PartialCOD' && !isPartialCodAllowed)) {
+      if (paymentSettings.razorpayEnabled) setPaymentMethod('Razorpay');
+      else if (paymentSettings.hdfcEnabled) setPaymentMethod('HDFC');
+      else if (paymentSettings.offlineTransferEnabled) setPaymentMethod('OfflineTransfer');
+      else if (paymentSettings.partialCodEnabled && isPartialCodAllowed) setPaymentMethod('PartialCOD');
+    }
+  }, [paymentMethod, isCodAllowed, isPartialCodAllowed, paymentSettings]);
+
   // Auto-fill default addresses if available
   useEffect(() => {
+    // A restored checkout draft already holds the customer's own details
+    if (restoredDraftRef.current) return;
     fetchCustomerAddressesApi(user?.accessToken).then((list) => {
       if (list && Array.isArray(list) && list.length > 0) {
         const shippingAddr = list.find((a) => (a.type || '').toLowerCase() === 'shipping') || list[0];
@@ -342,26 +429,78 @@ export default function CheckoutStepper() {
             country: billingAddr.country || 'India',
           }));
         }
-      } else if (user) {
-        setShippingForm((prev) => ({
-          name: prev.name || user.name || user.firmName || '',
-          phone: prev.phone || user.mobile || user.mobileNumber || '',
-          email: prev.email || user.email || '',
-          addressLine1: prev.addressLine1 || user.address || '',
-          addressLine2: prev.addressLine2 || '',
-          city: prev.city || user.city || '',
-          state: prev.state || user.state || '',
-          pincode: prev.pincode || user.pincode || '',
-          country: 'India',
-        }));
+      } else if (user?.isLoggedIn) {
+        // No saved address yet (first order): start from the business address captured at registration
+        // (GST lookup or manual entry) on the customer profile
+        fetchCustomerProfileApi(user?.accessToken).then((profile) => {
+          if (!profile) return;
+          setShippingForm((prev) => ({
+            name: prev.name || profile.firmName || profile.ownerName || user.name || '',
+            phone: prev.phone || profile.mobileNumber || '',
+            email: prev.email || profile.email || user.email || '',
+            addressLine1: prev.addressLine1 || profile.address || '',
+            addressLine2: prev.addressLine2 || '',
+            city: prev.city || profile.city || '',
+            state: prev.state || profile.state || '',
+            pincode: prev.pincode || profile.pincode || '',
+            country: 'India',
+          }));
+        });
       }
     });
   }, [user]);
 
+  // "Pay by Card" surcharge (full online payment only), mirrored from the server's calculation
+  // One fee setting for Razorpay and HDFC; Razorpay's also needs Razorpay switched on
+  const cardFeeSettingOn = paymentSettings.cardFeeEnabled === true && Number(paymentSettings.cardFeePercentage) > 0;
+  const cardFeeEnabled = paymentSettings.razorpayEnabled !== false && cardFeeSettingOn;
+  const hdfcCardFeeEnabled = cardFeeSettingOn;
+  const cardFeePercentage = Math.min(10, Math.max(0, Number(paymentSettings.cardFeePercentage) || 0));
+  const cardFeeAmount = cardFeeSettingOn ? Math.round((grandTotal * cardFeePercentage) / 100) : 0;
+  const cardFee = payWithCard && ((paymentMethod === 'Razorpay' && cardFeeEnabled) || (paymentMethod === 'HDFC' && hdfcCardFeeEnabled))
+    ? cardFeeAmount
+    : 0;
+  // COD fee (Cash on Delivery and Partial COD), mirrored from the server's calculation
+  const codFeeEnabled = paymentSettings.codFeeEnabled === true && Number(paymentSettings.codFeePercentage) > 0;
+  const codFeePercentage = Math.min(10, Math.max(0, Number(paymentSettings.codFeePercentage) || 0));
+  const codFeeAmount = codFeeEnabled ? Math.round((grandTotal * codFeePercentage) / 100) : 0;
+  const codFee = isCodMethod(paymentMethod) ? codFeeAmount : 0;
+
+  const paymentFee = cardFee + codFee;
+  const payableTotal = grandTotal + paymentFee;
+
+  // Partial COD splits the total including its COD fee: deposit online now, balance on delivery
   const partialPercentage = paymentSettings.partialCodPercentage || 10;
-  const partialOnlineAmount = parseFloat((grandTotal * (partialPercentage / 100)).toFixed(2));
-  const partialCodAmount = parseFloat((grandTotal - partialOnlineAmount).toFixed(2));
+  const partialTotal = grandTotal + codFeeAmount;
+  const partialOnlineAmount = Math.round(partialTotal * (partialPercentage / 100));
+  const partialCodAmount = partialTotal - partialOnlineAmount;
+  // COD and Partial COD share both limits, checked on the order total before the COD fee, as on the server
   const maxCodLimit = paymentSettings.codMaxLimit || 50000;
+  const minCodLimit = paymentSettings.codMinLimit || 0;
+  const rupees = (amount) => `₹${amount.toLocaleString('en-IN')}`;
+  const codLimitMessage = grandTotal > maxCodLimit
+    ? `Not available for orders above ${rupees(maxCodLimit)}.`
+    : grandTotal < minCodLimit
+    ? `Available for orders of ${rupees(minCodLimit)} or more. Add ${rupees(Math.ceil(minCodLimit - grandTotal))} more to use it.`
+    : '';
+  const codOutOfRange = Boolean(codLimitMessage);
+
+  // An unpaid online checkout is only reused while it still matches what the customer selected.
+  // Switching option (e.g. UPI → Card), applying a coupon or any total change starts a fresh checkout,
+  // so the Razorpay popup always shows the right amount and methods (cards only for "Credit / Debit Card").
+  useEffect(() => {
+    if (!pendingPaymentOrder) return;
+    const pendingIsCard = ['Razorpay', 'HDFC'].includes(pendingPaymentOrder.paymentMethod) && Number(pendingPaymentOrder.paymentFee) > 0;
+    const wantsCard = cardFee > 0;
+    const pendingTotal = Math.round(Number(pendingPaymentOrder.total ?? pendingPaymentOrder.totalAmount) || 0);
+    if (
+      pendingPaymentOrder.paymentMethod !== paymentMethod ||
+      pendingIsCard !== wantsCard ||
+      pendingTotal !== Math.round(payableTotal)
+    ) {
+      setPendingPaymentOrder(null);
+    }
+  }, [pendingPaymentOrder, paymentMethod, cardFee, payableTotal]);
 
   const handleCopy = (text, fieldName) => {
     navigator.clipboard.writeText(text);
@@ -373,8 +512,8 @@ export default function CheckoutStepper() {
   const validateShipping = () => {
     const errs = {};
     if (!shippingForm.name.trim()) errs.shipping_name = 'Full name is required';
-    if (!shippingForm.phone.trim() || shippingForm.phone.trim().length < 10) {
-      errs.shipping_phone = 'Valid 10-digit phone number is required';
+    if (!isValidIndianMobile(shippingForm.phone)) {
+      errs.shipping_phone = 'Valid 10-digit mobile number is required';
     }
     if (!shippingForm.email.trim() || !shippingForm.email.includes('@')) {
       errs.shipping_email = 'Valid email address is required';
@@ -393,8 +532,8 @@ export default function CheckoutStepper() {
     const errs = {};
     if (!isBillingSame) {
       if (!billingForm.name.trim()) errs.billing_name = 'Company / Invoicing name is required';
-      if (!billingForm.phone.trim() || billingForm.phone.trim().length < 10) {
-        errs.billing_phone = 'Valid 10-digit phone number is required';
+      if (!isValidIndianMobile(billingForm.phone)) {
+        errs.billing_phone = 'Valid 10-digit mobile number is required';
       }
       if (!billingForm.email.trim() || !billingForm.email.includes('@')) {
         errs.billing_email = 'Valid billing email is required';
@@ -413,87 +552,150 @@ export default function CheckoutStepper() {
   const validatePayment = () => {
     const errs = {};
     // Offline Transfer UTR is completely optional
-    if (paymentMethod === 'COD' && grandTotal > maxCodLimit) {
-      errs.cod_limit = `Cash on Delivery is unavailable for orders above ₹${maxCodLimit.toLocaleString('en-IN')}.`;
+    if (isCodMethod(paymentMethod) && codOutOfRange) {
+      errs.cod_limit = `${paymentMethod === 'COD' ? 'Cash on Delivery' : 'Partial COD'}: ${codLimitMessage}`;
     }
     setErrors(errs);
     return Object.keys(errs).length === 0;
   };
 
-  // Razorpay Integration
-  const triggerRazorpayCheckout = (amountInInr, isPartial = false, onComplete) => {
+  // Razorpay Integration: pays the Razorpay order the server created for this order, then has the
+  // server verify the signature. The order is never marked paid by the browser.
+  const finishOrder = (order) => {
+    setPendingPaymentOrder(null);
+    setCreatedOrder(order);
+    clearCart();
+    setStep(4);
+  };
+
+  // HDFC: the buyer pays on the bank's page and comes back to /payment/hdfc, which asks the server for the result
+  const openHdfcPage = (order) => {
     setIsProcessingPayment(true);
-    const scriptId = 'razorpay-checkout-script';
-    let script = document.getElementById(scriptId);
-    const keyId = paymentSettings.razorpayKeyId || '';
+    try {
+      localStorage.setItem(HDFC_CHECKOUT_KEY, order.id);
+    } catch (e) {
+      // storage unavailable: payment still works, this browser just won't empty its cart by itself
+    }
+    window.location.assign(order.hdfcCheckout.paymentUrl);
+  };
 
-    const launchModal = () => {
-      if (window.Razorpay) {
-        const options = {
-          key: keyId,
-          amount: Math.round(amountInInr * 100),
-          currency: 'INR',
-          name: 'TradeLogix',
-          description: isPartial ? `Deposit payment (₹${amountInInr.toFixed(2)})` : `Order payment (₹${amountInInr.toFixed(2)})`,
-          handler: function (response) {
-            setIsProcessingPayment(false);
-            onComplete({
-              razorpayPaymentId: response.razorpay_payment_id || `pay_${Math.random().toString(36).substring(2, 12)}`,
-              razorpayOrderId: response.razorpay_order_id || `order_${Math.random().toString(36).substring(2, 12)}`,
-              razorpaySignature: response.razorpay_signature || 'mock_sig_' + Math.random().toString(36).substring(2, 8),
-            });
-          },
-          prefill: {
-            name: shippingForm.name,
-            email: shippingForm.email,
-            contact: shippingForm.phone,
-          },
-          theme: { color: '#4f46e5' },
-          modal: {
-            ondismiss: function () {
-              setIsProcessingPayment(false);
-            },
-          },
-        };
-
-        try {
-          const rzp = new window.Razorpay(options);
-          rzp.open();
-        } catch (e) {
-          fallbackSimulateModal(amountInInr, isPartial, onComplete);
-        }
-      } else {
-        fallbackSimulateModal(amountInInr, isPartial, onComplete);
-      }
+  // Coming back with the browser's Back button restores this page as it was left: make the button usable again
+  useEffect(() => {
+    const onPageShow = (e) => {
+      if (e.persisted) setIsProcessingPayment(false);
     };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
 
-    const fallbackSimulateModal = (amount, isPartial, cb) => {
-      setTimeout(() => {
+  const openRazorpayCheckout = (order) => {
+    const rzp = order?.razorpayCheckout;
+    if (!rzp) {
+      toast.error('Online payment could not be started. Please try again.');
+      return;
+    }
+    setIsProcessingPayment(true);
+
+    const launch = () => {
+      if (!window.Razorpay) {
         setIsProcessingPayment(false);
-        cb({
-          razorpayPaymentId: `pay_rzp_${Math.random().toString(36).substring(2, 12).toUpperCase()}`,
-          razorpayOrderId: `order_rzp_${Math.random().toString(36).substring(2, 10)}`,
-          razorpaySignature: `sig_live_${Math.random().toString(36).substring(2, 14)}`,
-        });
-      }, 1000);
+        toast.error('Could not load the payment window. Check your connection and click "Complete Payment" to retry.');
+        return;
+      }
+      const isDeposit = order.paymentMethod === 'PartialCOD';
+      // Card-fee orders may only be paid by card. Partial COD deposits never offer cards, and while the
+      // card surcharge is on the no-fee online option hides cards too, so the fee can't be skipped.
+      const orderHasCardFee = order.paymentMethod === 'Razorpay' && Number(order.paymentFee) > 0;
+      const hideCards = { display: { hide: [{ method: 'card' }, { method: 'emi' }], preferences: { show_default_blocks: true } } };
+      const displayConfig = orderHasCardFee
+        ? {
+            display: {
+              blocks: { cards: { name: 'Pay by Card', instruments: [{ method: 'card' }] } },
+              sequence: ['block.cards'],
+              preferences: { show_default_blocks: false },
+            },
+          }
+        : isDeposit || cardFeeEnabled
+          ? hideCards
+          : undefined;
+      const checkout = new window.Razorpay({
+        ...(displayConfig ? { config: displayConfig } : {}),
+        key: rzp.keyId,
+        order_id: rzp.razorpayOrderId,
+        amount: rzp.amount,
+        currency: rzp.currency || 'INR',
+        name: getPlatformName(),
+        description: `${isDeposit ? 'Deposit for' : 'Payment for'} order ${order.id}`,
+        prefill: {
+          name: shippingForm.name,
+          email: shippingForm.email,
+          contact: shippingForm.phone,
+        },
+        theme: { color: '#4f46e5' },
+        handler: async (response) => {
+          try {
+            const verified = await verifyRazorpayPaymentApi({
+              orderId: order.id,
+              razorpayOrderId: response.razorpay_order_id,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpaySignature: response.razorpay_signature,
+            });
+            toast.success(isDeposit ? 'Deposit received — your order is confirmed!' : 'Payment successful — your order is confirmed!');
+            finishOrder({ ...order, ...verified });
+          } catch (err) {
+            toast.error(err.message || 'Payment verification failed. Please contact support with your payment ID.');
+          } finally {
+            setIsProcessingPayment(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setIsProcessingPayment(false);
+            toast.info(`Payment not completed. Order ${order.id} is reserved — click "Complete Payment" to pay.`);
+          },
+        },
+      });
+      checkout.on('payment.failed', (resp) => {
+        toast.error(resp?.error?.description || 'Payment failed. Please try again.');
+      });
+      checkout.open();
     };
 
+    const scriptId = 'razorpay-checkout-script';
+    if (window.Razorpay) {
+      launch();
+      return;
+    }
+    let script = document.getElementById(scriptId);
     if (!script) {
       script = document.createElement('script');
       script.id = scriptId;
       script.src = 'https://checkout.razorpay.com/v1/checkout.js';
       script.async = true;
-      script.onload = () => launchModal();
-      script.onerror = () => fallbackSimulateModal(amountInInr, isPartial, onComplete);
       document.body.appendChild(script);
-    } else {
-      launchModal();
     }
+    script.addEventListener('load', launch, { once: true });
+    script.addEventListener('error', () => {
+      script.remove(); // allow a fresh attempt on retry
+      setIsProcessingPayment(false);
+      toast.error('Could not load the payment window. Check your connection and click "Complete Payment" to retry.');
+    }, { once: true });
   };
 
   // Final Order Placement
   const handleFinalOrderPlacement = async (e) => {
     e.preventDefault();
+    if (pendingPaymentOrder?.hdfcCheckout) {
+      // HDFC pages stop working after 15 minutes; with under a minute left, start a fresh checkout instead
+      if (Date.parse(pendingPaymentOrder.hdfcCheckout.expiresAt) - Date.now() > 60_000) {
+        openHdfcPage(pendingPaymentOrder);
+        return;
+      }
+      setPendingPaymentOrder(null);
+    } else if (pendingPaymentOrder) {
+      openRazorpayCheckout(pendingPaymentOrder);
+      return;
+    }
     if (!validatePayment()) return;
 
     saveAddress({
@@ -538,114 +740,54 @@ export default function CheckoutStepper() {
       return;
     }
 
-    if (paymentMethod === 'Razorpay') {
-      triggerRazorpayCheckout(grandTotal, false, async (rzpData) => {
-        setIsProcessingPayment(true);
-        const order = await createOrder({
-          customerName: shippingForm.name,
-          customerEmail: shippingForm.email,
-          customerMobile: shippingForm.phone,
-          shippingAddress: shippingForm,
-          billingAddress: isBillingSame ? shippingForm : billingForm,
-          isBillingSameAsShipping: isBillingSame,
-          orderRemarks: orderRemarks,
-          paymentMethod: 'Razorpay',
-          paymentStatus: 'Paid',
-          razorpayOrderId: rzpData.razorpayOrderId,
-          razorpayPaymentId: rzpData.razorpayPaymentId,
-          couponCode: appliedCoupon ? appliedCoupon.code : null,
-          discountAmount: discountAmount,
-          items: items,
-          subtotal: subtotal,
-          taxAmount: taxAmount,
-          total: grandTotal,
-          token: user?.accessToken,
-        });
-        setIsProcessingPayment(false);
-        setCreatedOrder(order);
-        clearCart();
-        setStep(4);
-      });
-    } else if (paymentMethod === 'PartialCOD') {
-      triggerRazorpayCheckout(partialOnlineAmount, true, async (rzpData) => {
-        setIsProcessingPayment(true);
-        const order = await createOrder({
-          customerName: shippingForm.name,
-          customerEmail: shippingForm.email,
-          customerMobile: shippingForm.phone,
-          shippingAddress: shippingForm,
-          billingAddress: isBillingSame ? shippingForm : billingForm,
-          isBillingSameAsShipping: isBillingSame,
-          orderRemarks: orderRemarks,
-          paymentMethod: 'PartialCOD',
-          paymentStatus: 'Partial COD Confirmed',
-          partialOnlineAmount: partialOnlineAmount,
-          partialCodAmount: partialCodAmount,
-          razorpayOrderId: rzpData.razorpayOrderId,
-          razorpayPaymentId: rzpData.razorpayPaymentId,
-          couponCode: appliedCoupon ? appliedCoupon.code : null,
-          discountAmount: discountAmount,
-          items: items,
-          subtotal: subtotal,
-          taxAmount: taxAmount,
-          total: grandTotal,
-          token: user?.accessToken,
-        });
-        setIsProcessingPayment(false);
-        setCreatedOrder(order);
-        clearCart();
-        setStep(4);
-      });
-    } else if (paymentMethod === 'OfflineTransfer') {
-      setIsProcessingPayment(true);
-      const order = await createOrder({
-        customerName: shippingForm.name,
-        customerEmail: shippingForm.email,
-        customerMobile: shippingForm.phone,
-        shippingAddress: shippingForm,
-        billingAddress: isBillingSame ? shippingForm : billingForm,
-        isBillingSameAsShipping: isBillingSame,
-        orderRemarks: orderRemarks,
-        paymentMethod: 'OfflineTransfer',
-        paymentStatus: 'Pending NEFT Verification',
-        offlineUtrNumber: utrNumber.trim() ? utrNumber.trim().toUpperCase() : null,
-        couponCode: appliedCoupon ? appliedCoupon.code : null,
-        discountAmount: discountAmount,
-        items: items,
-        subtotal: subtotal,
-        taxAmount: taxAmount,
-        total: grandTotal,
-        token: user?.accessToken,
-      });
+    const orderPayload = {
+      customerName: shippingForm.name,
+      customerEmail: shippingForm.email,
+      customerMobile: shippingForm.phone,
+      shippingAddress: shippingForm,
+      billingAddress: isBillingSame ? shippingForm : billingForm,
+      isBillingSameAsShipping: isBillingSame,
+      orderRemarks: orderRemarks,
+      paymentMethod,
+      ...((paymentMethod === 'Razorpay' || paymentMethod === 'HDFC') && cardFee > 0 ? { payWithCard: true } : {}),
+      ...(paymentMethod === 'PartialCOD' ? { partialOnlineAmount, partialCodAmount } : {}),
+      ...(paymentMethod === 'OfflineTransfer' ? { offlineUtrNumber: utrNumber.trim() ? utrNumber.trim().toUpperCase() : null } : {}),
+      couponCode: appliedCoupon ? appliedCoupon.code : null,
+      discountAmount: discountAmount,
+      items: items,
+      subtotal: subtotal,
+      taxAmount: taxAmount,
+      total: payableTotal,
+      token: user?.accessToken,
+    };
+
+    setIsProcessingPayment(true);
+    let order;
+    try {
+      order = await createOrder(orderPayload);
+    } catch (err) {
       setIsProcessingPayment(false);
-      setCreatedOrder(order);
-      clearCart();
-      setStep(4);
-    } else if (paymentMethod === 'COD') {
-      setIsProcessingPayment(true);
-      const order = await createOrder({
-        customerName: shippingForm.name,
-        customerEmail: shippingForm.email,
-        customerMobile: shippingForm.phone,
-        shippingAddress: shippingForm,
-        billingAddress: isBillingSame ? shippingForm : billingForm,
-        isBillingSameAsShipping: isBillingSame,
-        orderRemarks: orderRemarks,
-        paymentMethod: 'COD',
-        paymentStatus: 'COD Confirmed',
-        couponCode: appliedCoupon ? appliedCoupon.code : null,
-        discountAmount: discountAmount,
-        items: items,
-        subtotal: subtotal,
-        taxAmount: taxAmount,
-        total: grandTotal,
-        token: user?.accessToken,
-      });
-      setIsProcessingPayment(false);
-      setCreatedOrder(order);
-      clearCart();
-      setStep(4);
+      toast.error(err.message || 'Could not place your order. Please try again.');
+      return;
     }
+
+    if (order.hdfcCheckout) {
+      // Full HDFC payment, or a Partial COD deposit when the admin has chosen HDFC for it
+      setPendingPaymentOrder(order);
+      openHdfcPage(order);
+      return;
+    }
+
+    if (paymentMethod === 'Razorpay' || paymentMethod === 'PartialCOD') {
+      // Order is reserved server-side as "Pending Payment" until the payment is verified
+      setPendingPaymentOrder(order);
+      setIsProcessingPayment(false);
+      openRazorpayCheckout(order);
+      return;
+    }
+
+    setIsProcessingPayment(false);
+    finishOrder(order);
   };
 
   const renderAvailableOffers = () => {
@@ -858,19 +1000,26 @@ export default function CheckoutStepper() {
 
       {/* ================= MOBILE ORDER SUMMARY ACCORDION BANNER ================= */}
       {step < 4 && (
-        <div className="lg:hidden bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+        <div id="checkout-mobile-summary" className="lg:hidden scroll-mt-24 bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
           <button
             type="button"
             onClick={() => setIsMobileSummaryOpen(!isMobileSummaryOpen)}
-            className="w-full p-4 flex items-center justify-between text-xs font-semibold text-slate-800 bg-slate-50/70 hover:bg-slate-100 transition-colors"
+            aria-expanded={isMobileSummaryOpen}
+            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors"
           >
-            <div className="flex items-center gap-2">
-              <ShoppingBag className="w-4 h-4 text-brand-600" />
-              <span>{isMobileSummaryOpen ? 'Hide order summary' : 'Show order summary'}</span>
-              <span className="text-[11px] text-slate-400 font-normal">({items.length} items)</span>
-              {isMobileSummaryOpen ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShoppingBag className="w-4 h-4 text-brand-600 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold text-slate-900 leading-tight">
+                  {isMobileSummaryOpen ? 'Hide order summary' : 'Show order summary'}
+                </div>
+                <div className="text-[11px] text-slate-500">{items.length} {items.length === 1 ? 'item' : 'items'}</div>
+              </div>
             </div>
-            <span className="font-bold text-slate-900 font-mono text-sm">{formatPrice(grandTotal)}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="font-bold text-slate-900 text-sm tabular-nums">{formatPrice(payableTotal)}</span>
+              {isMobileSummaryOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+            </div>
           </button>
 
           {isMobileSummaryOpen && (
@@ -883,7 +1032,7 @@ export default function CheckoutStepper() {
                       <p className="font-semibold text-slate-800 truncate">{item.name}</p>
                       <p className="text-[11px] text-slate-400">Qty: {item.quantity || 1} × {formatPrice(item.price)}</p>
                     </div>
-                    <span className="font-bold text-slate-900 font-mono shrink-0">
+                    <span className="font-bold text-slate-900 tabular-nums shrink-0">
                       {formatPrice((item.quantity || 1) * item.price)}
                     </span>
                   </div>
@@ -935,21 +1084,27 @@ export default function CheckoutStepper() {
               <div className="pt-2 border-t border-slate-100 space-y-1.5 text-slate-600">
                 <div className="flex justify-between">
                   <span>Subtotal</span>
-                  <span className="font-mono text-slate-900">{formatPrice(subtotal)}</span>
+                  <span className="tabular-nums text-slate-900">{formatPrice(subtotal)}</span>
                 </div>
                 {appliedCoupon && discountAmount > 0 && (
                   <div className="flex justify-between text-emerald-600">
                     <span>Discount</span>
-                    <span className="font-mono">- {formatPrice(discountAmount)}</span>
+                    <span className="tabular-nums">- {formatPrice(discountAmount)}</span>
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span>GST 18%</span>
-                  <span className="font-mono text-slate-900">{formatPrice(taxAmount)}</span>
-                </div>
-                <div className="flex justify-between">
                   <span>Shipping</span>
                   <span className="text-emerald-600 font-bold uppercase text-[11px]">Free</span>
+                </div>
+                {paymentFee > 0 && (
+                  <div className="flex justify-between">
+                    <span>{getPaymentFeeLabel(paymentMethod)}</span>
+                    <span className="tabular-nums text-slate-900">+ {formatPrice(paymentFee)}</span>
+                  </div>
+                )}
+                <div className="pt-2 border-t border-slate-100 flex justify-between font-bold text-slate-900">
+                  <span>Total</span>
+                  <span className="tabular-nums">{formatPrice(payableTotal)}</span>
                 </div>
               </div>
             </div>
@@ -965,7 +1120,7 @@ export default function CheckoutStepper() {
               <CheckCircle2 className="w-10 h-10" />
             </div>
             <div className="space-y-1">
-              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 font-display">Order Confirmed!</h2>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 font-display">Confirmed!</h2>
               <p className="text-slate-500 text-xs sm:text-sm">
                 Thank you for your order. We have received your order details and started processing.
               </p>
@@ -991,7 +1146,7 @@ export default function CheckoutStepper() {
                 <p className="font-bold text-slate-900">{createdOrder.shippingAddress?.name}</p>
                 <p className="text-slate-600">{createdOrder.shippingAddress?.addressLine1}</p>
                 <p className="text-slate-600">{createdOrder.shippingAddress?.city}, {createdOrder.shippingAddress?.state} - {createdOrder.shippingAddress?.pincode}</p>
-                <p className="text-slate-500 pt-1">Phone: {createdOrder.shippingAddress?.phone}</p>
+                <p className="text-slate-500 pt-1">Phone: {formatIndianPhone(createdOrder.shippingAddress?.phone)}</p>
               </div>
 
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
@@ -1020,9 +1175,15 @@ export default function CheckoutStepper() {
                     <span>- {formatPrice(createdOrder.discountAmount)}</span>
                   </div>
                 )}
+                {Number(createdOrder.paymentFee) > 0 && (
+                  <div className="flex justify-between text-slate-600">
+                    <span>{getPaymentFeeLabel(createdOrder.paymentMethod)}</span>
+                    <span className="font-semibold text-slate-900">+ {formatPrice(Number(createdOrder.paymentFee))}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-slate-600">
-                  <span>GST 18%</span>
-                  <span className="font-semibold text-slate-900">{formatPrice(createdOrder.taxAmount)}</span>
+                  <span>Tax</span>
+                  <span className="font-semibold text-emerald-600">Included in price</span>
                 </div>
                 <div className="flex justify-between text-slate-600">
                   <span>Shipping</span>
@@ -1103,7 +1264,6 @@ export default function CheckoutStepper() {
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700">Phone Number *</label>
                     <PhoneInputField
-                      country={'in'}
                       value={shippingForm.phone}
                       onChange={(phone) => setShippingForm({ ...shippingForm, phone })}
                       inputClass="!w-full !h-10 !text-xs !bg-white !rounded-xl !border-slate-300"
@@ -1224,9 +1384,7 @@ export default function CheckoutStepper() {
                     <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 font-medium text-sm select-none">
                       <span className="text-lg">🇮🇳</span>
                       <span>India</span>
-                      <span className="ml-auto text-[11px] text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                        Pan-India Delivery
-                      </span>
+                     
                     </div>
                   </div>
                 </div>
@@ -1351,7 +1509,6 @@ export default function CheckoutStepper() {
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 text-xs">Billing Phone *</label>
                     <PhoneInputField
-                      country={'in'}
                       disabled={isBillingSame}
                       value={billingForm.phone}
                       onChange={(phone) => setBillingForm({ ...billingForm, phone })}
@@ -1494,9 +1651,7 @@ export default function CheckoutStepper() {
                     <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 font-medium text-xs sm:text-sm select-none">
                       <span className="text-lg">🇮🇳</span>
                       <span>India</span>
-                      <span className="ml-auto text-[11px] text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                        Pan-India Delivery
-                      </span>
+                   
                     </div>
                   </div>
                 </div>
@@ -1542,10 +1697,10 @@ export default function CheckoutStepper() {
 
             {/* ----------------- STEP 3: PAYMENT ENGINE ----------------- */}
             {step === 3 && (
-              <form onSubmit={handleFinalOrderPlacement} className="bg-white p-6 sm:p-8 rounded-2xl border border-slate-200/90 shadow-2xs space-y-6">
+              <form id="checkout-payment-form" onSubmit={handleFinalOrderPlacement} className="bg-white p-4 sm:p-8 rounded-2xl border border-slate-200/90 shadow-2xs space-y-4 sm:space-y-6">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900 font-display">Payment Method</h2>
-                  <p className="text-xs text-slate-500">Select how you want to pay for your order.</p>
+                  <p className="text-xs text-slate-500">Choose how you want to pay.</p>
                 </div>
 
                 <div className="space-y-3">
@@ -1553,7 +1708,7 @@ export default function CheckoutStepper() {
                   {paymentSettings.razorpayEnabled && (
                     <label
                       className={`block p-4 rounded-xl border transition-all cursor-pointer ${
-                        paymentMethod === 'Razorpay'
+                        paymentMethod === 'Razorpay' && !(cardFeeEnabled && payWithCard)
                           ? 'border-brand-600 bg-brand-50/20 ring-1 ring-brand-600 shadow-2xs'
                           : 'border-slate-200 hover:border-slate-300 bg-white'
                       }`}
@@ -1563,27 +1718,129 @@ export default function CheckoutStepper() {
                           type="radio"
                           name="payment_method"
                           value="Razorpay"
-                          checked={paymentMethod === 'Razorpay'}
-                          onChange={() => setPaymentMethod('Razorpay')}
+                          checked={paymentMethod === 'Razorpay' && !(cardFeeEnabled && payWithCard)}
+                          onChange={() => { setPaymentMethod('Razorpay'); setPayWithCard(false); }}
                           className="mt-0.5 text-brand-600 focus:ring-brand-500"
                         />
                         <div className="flex-1 text-xs space-y-0.5">
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-slate-900">Online Payment (UPI, Cards, NetBanking)</span>
-                            <span className="font-semibold text-brand-600 font-mono">{formatPrice(grandTotal)}</span>
+                          <div className="flex items-start justify-between gap-3">
+                            <span className="min-w-0 font-bold text-[13px] leading-snug text-slate-900">
+                              {cardFeeEnabled ? 'Online Payment (UPI, NetBanking, Wallets)' : 'Online Payment (UPI, Cards, NetBanking)'}
+                            </span>
+                            <span className="hidden sm:inline shrink-0 font-semibold text-brand-600 font-mono">{formatPrice(grandTotal)}</span>
                           </div>
-                          <p className="text-slate-500 text-[11px]">Instant clearance via Razorpay gateway.</p>
+                          <p className="text-slate-500 text-[11px]">
+                            Confirmed instantly through Razorpay.
+                          </p>
                         </div>
                       </div>
                     </label>
                   )}
+
+                  {/* Option A2: Pay by Card (surcharge) — only when the admin has enabled the card fee */}
+                  {paymentSettings.razorpayEnabled && cardFeeEnabled && (
+                    <label
+                      className={`block p-4 rounded-xl border transition-all cursor-pointer ${
+                        paymentMethod === 'Razorpay' && payWithCard
+                          ? 'border-brand-600 bg-brand-50/20 ring-1 ring-brand-600 shadow-2xs'
+                          : 'border-slate-200 hover:border-slate-300 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <input
+                          type="radio"
+                          name="payment_method"
+                          value="RazorpayCard"
+                          checked={paymentMethod === 'Razorpay' && payWithCard}
+                          onChange={() => { setPaymentMethod('Razorpay'); setPayWithCard(true); }}
+                          className="mt-0.5 text-brand-600 focus:ring-brand-500"
+                        />
+                        <div className="flex-1 text-xs space-y-0.5">
+                          <div className="flex items-start justify-between gap-3">
+                            <span className="min-w-0 font-bold text-[13px] leading-snug text-slate-900">Credit / Debit Card</span>
+                            <span className="hidden sm:inline shrink-0 font-semibold text-brand-600 font-mono">
+                              {formatPrice(grandTotal + cardFeeAmount)}
+                            </span>
+                          </div>
+                          <p className="text-slate-500 text-[11px]">
+                            Pay with your card through Razorpay.
+                          </p>
+                          {paymentMethod === 'Razorpay' && payWithCard && cardFee > 0 && (
+                            <p className="mt-2 flex items-start gap-1.5 p-2.5 rounded-lg bg-orange-50 border border-orange-200 text-[11px] text-slate-700">
+                              <AlertCircle className="w-3.5 h-3.5 text-orange-600 shrink-0 mt-px" />
+                              <span>
+                                <strong className="text-orange-700">+{formatPrice(cardFee)}</strong> will be charged extra as a processing fee for card payment.
+                              </span>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </label>
+                  )}
+
+                  {/* Option A3: HDFC SmartGateway (the buyer pays on the bank's page). With the card fee on, cards
+                      get their own option, as with Razorpay, and HDFC's page shows only the methods of the option chosen. */}
+                  {paymentSettings.hdfcEnabled && [false, ...(hdfcCardFeeEnabled ? [true] : [])].map((isCard) => {
+                    const selected = paymentMethod === 'HDFC' && (hdfcCardFeeEnabled ? payWithCard === isCard : true);
+                    return (
+                      <label
+                        key={isCard ? 'HDFCCard' : 'HDFC'}
+                        className={`block p-4 rounded-xl border transition-all cursor-pointer ${
+                          selected
+                            ? 'border-brand-600 bg-brand-50/20 ring-1 ring-brand-600 shadow-2xs'
+                            : 'border-slate-200 hover:border-slate-300 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <input
+                            type="radio"
+                            name="payment_method"
+                            value={isCard ? 'HDFCCard' : 'HDFC'}
+                            checked={selected}
+                            onChange={() => { setPaymentMethod('HDFC'); setPayWithCard(isCard); }}
+                            className="mt-0.5 text-brand-600 focus:ring-brand-500"
+                          />
+                          <div className="flex-1 text-xs space-y-0.5">
+                            <div className="flex items-start justify-between gap-3">
+                              <span className="min-w-0 font-bold text-[13px] leading-snug text-slate-900">
+                                {isCard
+                                  ? 'Credit / Debit Card via HDFC Bank'
+                                  : hdfcCardFeeEnabled
+                                    ? 'Online Payment via HDFC Bank (UPI, NetBanking, Wallets)'
+                                    : 'Online Payment via HDFC Bank'}
+                              </span>
+                              <span className="hidden sm:inline shrink-0 font-semibold text-brand-600 font-mono">
+                                {formatPrice(isCard ? grandTotal + cardFeeAmount : grandTotal)}
+                              </span>
+                            </div>
+                            <p className="text-slate-500 text-[11px]">
+                              {isCard ? "Pay with your card on HDFC Bank's secure page." : "You pay on HDFC Bank's secure page, then return here."}
+                            </p>
+                            {selected && isCard && cardFee > 0 && (
+                              <p className="mt-2 flex items-start gap-1.5 p-2.5 rounded-lg bg-orange-50 border border-orange-200 text-[11px] text-slate-700">
+                                <AlertCircle className="w-3.5 h-3.5 text-orange-600 shrink-0 mt-px" />
+                                <span>
+                                  <strong className="text-orange-700">+{formatPrice(cardFee)}</strong> will be charged extra as a processing fee for card payment.
+                                </span>
+                              </p>
+                            )}
+                            {paymentSettings.hdfcSandbox && (
+                              <p className="text-amber-700 text-[11px] font-semibold">
+                                Test mode: only approved test numbers can pay.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
 
                   {/* Option B: Offline Bank Transfer */}
                   {paymentSettings.offlineTransferEnabled && (
                     <div
                       className={`rounded-xl border transition-all overflow-hidden ${
                         paymentMethod === 'OfflineTransfer'
-                          ? 'border-amber-600 bg-amber-50/10 ring-1 ring-amber-600 shadow-2xs'
+                          ? 'border-brand-600 bg-brand-50/20 ring-1 ring-brand-600 shadow-2xs'
                           : 'border-slate-200 hover:border-slate-300 bg-white'
                       }`}
                     >
@@ -1594,22 +1851,22 @@ export default function CheckoutStepper() {
                             name="payment_method"
                             value="OfflineTransfer"
                             checked={paymentMethod === 'OfflineTransfer'}
-                            onChange={() => setPaymentMethod('OfflineTransfer')}
-                            className="mt-0.5 text-amber-600 focus:ring-amber-500"
+                            onChange={() => { setPaymentMethod('OfflineTransfer'); setPayWithCard(false); }}
+                            className="mt-0.5 text-brand-600 focus:ring-brand-500"
                           />
                           <div className="flex-1 text-xs space-y-0.5">
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-slate-900">Bank Transfer (NEFT / RTGS / IMPS)</span>
-                              <span className="font-semibold text-slate-900 font-mono">{formatPrice(grandTotal)}</span>
+                            <div className="flex items-start justify-between gap-3">
+                              <span className="min-w-0 font-bold text-[13px] leading-snug text-slate-900">Bank Transfer (NEFT / RTGS / IMPS)</span>
+                              <span className="hidden sm:inline shrink-0 font-semibold text-slate-900 font-mono">{formatPrice(grandTotal)}</span>
                             </div>
-                            <p className="text-slate-500 text-[11px]">Direct transfer to official corporate account.</p>
+                            <p className="text-slate-500 text-[11px]">Transfer directly to our bank account.</p>
                           </div>
                         </div>
                       </label>
 
                       {paymentMethod === 'OfflineTransfer' && (
-                        <div className="p-4 border-t border-amber-200 bg-amber-50/40 space-y-3 text-xs animate-fadeIn">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-white p-3 rounded-lg border border-amber-200 text-[11px]">
+                        <div className="p-4 border-t border-slate-200 bg-slate-50/60 space-y-3 text-xs animate-fadeIn">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-white p-3 rounded-lg border border-slate-200 text-[11px]">
                             <div>
                               <span className="text-slate-400">Beneficiary:</span>
                               <div className="font-bold text-slate-900">{paymentSettings.bankBeneficiaryName}</div>
@@ -1660,10 +1917,10 @@ export default function CheckoutStepper() {
                               value={utrNumber}
                               onChange={(e) => setUtrNumber(e.target.value.toUpperCase())}
                               placeholder="e.g. UTR-HDFC-98213876 (optional)"
-                              className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-slate-900 font-mono text-xs focus:ring-2 focus:ring-amber-500 outline-none"
+                              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 font-mono text-xs focus:ring-2 focus:ring-brand-500 outline-none"
                             />
                             <p className="text-[11px] text-slate-500 leading-relaxed">
-                              You can provide your bank reference number now or add it later from your Order History after wiring the funds.
+                              Add your bank reference number now, or later from Order History after you transfer the funds.
                             </p>
                           </div>
                         </div>
@@ -1672,13 +1929,20 @@ export default function CheckoutStepper() {
                   )}
 
                   {/* Option C: COD */}
-                  {paymentSettings.codEnabled && (
+                  {paymentSettings.codEnabled && isCodAllowed && (
                     <label
+                      // The radio can't change while disabled, so say why instead of leaving the
+                      // previous option (and its fee) selected with no explanation
+                      onClick={() => {
+                        if (codOutOfRange) {
+                          toast.error(`Cash on Delivery: ${codLimitMessage}`, { id: 'cod-limit' });
+                        }
+                      }}
                       className={`block p-4 rounded-xl border transition-all ${
-                        grandTotal > maxCodLimit
-                          ? 'border-slate-200 bg-slate-100/60 opacity-60 cursor-not-allowed'
+                        codOutOfRange
+                          ? 'border-slate-200 bg-slate-50 cursor-not-allowed'
                           : paymentMethod === 'COD'
-                          ? 'border-sky-600 bg-sky-50/20 ring-1 ring-sky-600 cursor-pointer shadow-2xs'
+                          ? 'border-brand-600 bg-brand-50/20 ring-1 ring-brand-600 cursor-pointer shadow-2xs'
                           : 'border-slate-200 hover:border-slate-300 bg-white cursor-pointer'
                       }`}
                     >
@@ -1687,20 +1951,33 @@ export default function CheckoutStepper() {
                           type="radio"
                           name="payment_method"
                           value="COD"
-                          disabled={grandTotal > maxCodLimit}
+                          disabled={codOutOfRange}
                           checked={paymentMethod === 'COD'}
-                          onChange={() => setPaymentMethod('COD')}
-                          className="mt-0.5 text-sky-600 focus:ring-sky-500"
+                          onChange={() => { setPaymentMethod('COD'); setPayWithCard(false); }}
+                          className="mt-0.5 text-brand-600 focus:ring-brand-500"
                         />
                         <div className="flex-1 text-xs space-y-0.5">
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-slate-900">Cash on Delivery (COD)</span>
-                            <span className="font-semibold text-slate-900 font-mono">{formatPrice(grandTotal)}</span>
+                          <div className="flex items-start justify-between gap-3">
+                            <span className={`min-w-0 font-bold text-[13px] leading-snug ${codOutOfRange ? 'text-slate-500' : 'text-slate-900'}`}>
+                              Cash on Delivery (COD)
+                            </span>
+                            <span className="hidden sm:inline shrink-0 font-semibold text-slate-900 font-mono">{formatPrice(grandTotal + codFeeAmount)}</span>
                           </div>
-                          <p className="text-slate-500 text-[11px]">Pay cash or UPI upon delivery.</p>
-                          {grandTotal > maxCodLimit && (
-                            <p className="text-red-500 text-[11px] font-semibold pt-1">
-                              Max COD limit is ₹{maxCodLimit.toLocaleString('en-IN')}. Please choose another payment method.
+                          <p className="text-slate-500 text-[11px]">
+                            Pay by cash or UPI on delivery.
+                          </p>
+                          {paymentMethod === 'COD' && codFeeAmount > 0 && (
+                            <p className="mt-2 flex items-start gap-1.5 p-2.5 rounded-lg bg-orange-50 border border-orange-200 text-[11px] text-slate-700">
+                              <AlertCircle className="w-3.5 h-3.5 text-orange-600 shrink-0 mt-px" />
+                              <span>
+                                <strong className="text-orange-700">+{formatPrice(codFeeAmount)}</strong> will be charged extra for Cash on Delivery option.
+                              </span>
+                            </p>
+                          )}
+                          {codOutOfRange && (
+                            <p className="flex items-start gap-1 text-rose-600 text-[11px] font-semibold pt-1">
+                              <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+                              <span>{codLimitMessage}</span>
                             </p>
                           )}
                         </div>
@@ -1712,29 +1989,57 @@ export default function CheckoutStepper() {
                   {paymentSettings.partialCodEnabled && isPartialCodAllowed && (
                     <div
                       className={`rounded-xl border transition-all overflow-hidden ${
-                        paymentMethod === 'PartialCOD'
-                          ? 'border-indigo-600 bg-indigo-50/20 ring-1 ring-indigo-600 shadow-2xs'
+                        codOutOfRange
+                          ? 'border-slate-200 bg-slate-50'
+                          : paymentMethod === 'PartialCOD'
+                          ? 'border-brand-600 bg-brand-50/20 ring-1 ring-brand-600 shadow-2xs'
                           : 'border-slate-200 hover:border-slate-300 bg-white'
                       }`}
                     >
-                      <label className="block p-4 cursor-pointer">
+                      <label
+                        onClick={() => {
+                          if (codOutOfRange) {
+                            toast.error(`Partial COD: ${codLimitMessage}`, { id: 'partial-cod-limit' });
+                          }
+                        }}
+                        className={`block p-4 ${codOutOfRange ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
                         <div className="flex items-start gap-3">
                           <input
                             type="radio"
                             name="payment_method"
                             value="PartialCOD"
+                            disabled={codOutOfRange}
                             checked={paymentMethod === 'PartialCOD'}
-                            onChange={() => setPaymentMethod('PartialCOD')}
-                            className="mt-0.5 text-indigo-600 focus:ring-indigo-500"
+                            onChange={() => { setPaymentMethod('PartialCOD'); setPayWithCard(false); }}
+                            className="mt-0.5 text-brand-600 focus:ring-brand-500"
                           />
                           <div className="flex-1 text-xs space-y-0.5">
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-slate-900">Partial COD ({partialPercentage}% Online + {100 - partialPercentage}% COD)</span>
-                              <span className="font-semibold text-indigo-600 font-mono">Pay ₹{partialOnlineAmount.toFixed(2)} now</span>
+                            {/* Stacked on phones: this amount differs from the total, so it stays visible */}
+                            <div className="flex flex-col gap-0.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                              <span className={`min-w-0 font-bold text-[13px] leading-snug ${codOutOfRange ? 'text-slate-500' : 'text-slate-900'}`}>Partial COD ({partialPercentage}% Online + {100 - partialPercentage}% COD)</span>
+                              {!codOutOfRange && (
+                                <span className="shrink-0 font-semibold text-brand-600 tabular-nums">Pay {formatPrice(partialOnlineAmount)} now</span>
+                              )}
                             </div>
-                            <p className="text-slate-500 text-[11px]">
-                              Pay {partialPercentage}% deposit online now, balance on delivery.
-                            </p>
+                            {codOutOfRange ? (
+                              <p className="flex items-start gap-1 text-rose-600 text-[11px] font-semibold pt-1">
+                                <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+                                <span>{codLimitMessage}</span>
+                              </p>
+                            ) : (
+                              <p className="text-slate-500 text-[11px]">
+                                Pay {partialPercentage}% deposit online now, balance of {formatPrice(partialCodAmount)} on delivery.
+                              </p>
+                            )}
+                            {paymentMethod === 'PartialCOD' && codFeeAmount > 0 && (
+                              <p className="mt-2 flex items-start gap-1.5 p-2.5 rounded-lg bg-orange-50 border border-orange-200 text-[11px] text-slate-700">
+                                <AlertCircle className="w-3.5 h-3.5 text-orange-600 shrink-0 mt-px" />
+                                <span>
+                                  <strong className="text-orange-700">+{formatPrice(codFeeAmount)}</strong> will be charged extra for Cash on Delivery option.
+                                </span>
+                              </p>
+                            )}
                           </div>
                         </div>
                       </label>
@@ -1754,18 +2059,20 @@ export default function CheckoutStepper() {
 
                   <button
                     type="submit"
-                    disabled={isProcessingPayment || (paymentMethod === 'COD' && grandTotal > maxCodLimit)}
-                    className="w-full sm:w-auto px-8 py-3.5 rounded-xl gradient-brand text-white font-display font-bold text-xs shadow-md hover:scale-[1.01] hover:opacity-95 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
+                    disabled={isProcessingPayment || (isCodMethod(paymentMethod) && codOutOfRange)}
+                    className="hidden lg:flex w-full sm:w-auto px-8 py-3.5 rounded-xl gradient-brand text-white font-display font-bold text-xs shadow-md hover:scale-[1.01] hover:opacity-95 disabled:opacity-50 transition-all items-center justify-center gap-2"
                   >
                     {isProcessingPayment ? (
                       <>
                         <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
                         Processing...
                       </>
-                    ) : paymentMethod === 'Razorpay' ? (
-                      <>Pay {formatPrice(grandTotal)} <ArrowRight className="w-4 h-4" /></>
+                    ) : pendingPaymentOrder ? (
+                      <>Complete Payment for {pendingPaymentOrder.id} <ArrowRight className="w-4 h-4" /></>
+                    ) : paymentMethod === 'Razorpay' || paymentMethod === 'HDFC' ? (
+                      <>Pay {formatPrice(payableTotal)} <ArrowRight className="w-4 h-4" /></>
                     ) : paymentMethod === 'PartialCOD' ? (
-                      <>Pay Deposit (₹{partialOnlineAmount.toFixed(2)}) <ArrowRight className="w-4 h-4" /></>
+                      <>Pay Deposit ({formatPrice(partialOnlineAmount)}) <ArrowRight className="w-4 h-4" /></>
                     ) : paymentMethod === 'OfflineTransfer' ? (
                       <>Submit Bank Transfer Order <ArrowRight className="w-4 h-4" /></>
                     ) : (
@@ -1863,23 +2170,78 @@ export default function CheckoutStepper() {
                 )}
 
                 <div className="flex justify-between text-slate-600">
-                  <span>GST 18%</span>
-                  <span className="font-medium text-slate-900 font-mono">{formatPrice(taxAmount)}</span>
-                </div>
-
-                <div className="flex justify-between text-slate-600">
                   <span>Shipping</span>
                   <span className="font-semibold text-emerald-600 uppercase text-[11px]">Free</span>
                 </div>
 
+                {paymentFee > 0 && (
+                  <div className="flex justify-between text-slate-600">
+                    <span>{getPaymentFeeLabel(paymentMethod)}</span>
+                    <span className="font-medium text-slate-900 font-mono">+ {formatPrice(paymentFee)}</span>
+                  </div>
+                )}
+
                 <div className="pt-3 border-t border-slate-200 flex justify-between items-center text-sm font-bold text-slate-900">
-                  <span>Total</span>
-                  <span className="text-base text-slate-900 font-bold font-mono">{formatPrice(grandTotal)}</span>
+                  <div>
+                    <span>Total</span>
+                    <span className="block text-[10px] font-normal text-slate-400">Inclusive of all taxes</span>
+                  </div>
+                  <span className="text-base text-slate-900 font-bold font-mono">{formatPrice(payableTotal)}</span>
                 </div>
               </div>
             </div>
           </div>
         </div>
+      )}
+
+      {/* ================= MOBILE STICKY PAY BAR (payment step) ================= */}
+      {step === 3 && (
+        <>
+          {/* Keeps the end of the form clear of the fixed bar */}
+          <div className="h-20 lg:hidden" aria-hidden="true" />
+          <div
+            className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-slate-200 shadow-[0_-4px_20px_-8px_rgba(15,23,42,0.2)] px-4 pt-2.5 flex items-center justify-between gap-3"
+            style={{ paddingBottom: 'calc(0.625rem + env(safe-area-inset-bottom))' }}
+          >
+            <div className="min-w-0">
+              <div className="font-bold text-lg leading-tight text-slate-900 tabular-nums truncate">
+                {formatPrice(paymentMethod === 'PartialCOD' ? partialOnlineAmount : payableTotal)}
+                {paymentMethod === 'PartialCOD' && <span className="ml-1 text-[11px] font-medium text-slate-500">now</span>}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileSummaryOpen(true);
+                  requestAnimationFrame(() =>
+                    document.getElementById('checkout-mobile-summary')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+                  );
+                }}
+                className="text-xs font-medium text-brand-600 hover:underline"
+              >
+                View price details
+              </button>
+            </div>
+            <button
+              type="submit"
+              form="checkout-payment-form"
+              disabled={isProcessingPayment || (isCodMethod(paymentMethod) && codOutOfRange)}
+              className="shrink-0 min-w-[9rem] min-h-11 px-6 py-2.5 rounded-xl gradient-brand text-white font-display font-bold text-sm shadow-sm disabled:opacity-50 transition-all flex items-center justify-center gap-2"
+            >
+              {isProcessingPayment ? (
+                <>
+                  <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  Processing
+                </>
+              ) : pendingPaymentOrder ? (
+                'Complete Payment'
+              ) : paymentMethod === 'Razorpay' || paymentMethod === 'HDFC' || paymentMethod === 'PartialCOD' ? (
+                'Pay Now'
+              ) : (
+                'Place Order'
+              )}
+            </button>
+          </div>
+        </>
       )}
     </div>
   );

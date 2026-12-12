@@ -1,0 +1,13 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import PaymentSettingsManager from '../../../components/react/PaymentSettingsManager.jsx';
+---
+
+<AdminLayout
+  title="Payment Settings | TradeLogix Studio"
+  headerTitle="Payment Settings"
+  headerSubtitle="Turn payment methods on or off, and set Razorpay and bank transfer details"
+>
+  <!-- React Island: Payment Settings Manager -->
+  <PaymentSettingsManager client:load />
+</AdminLayout>

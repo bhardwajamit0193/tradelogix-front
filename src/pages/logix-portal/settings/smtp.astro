@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import AdminSettingsView from '../../../components/react/AdminSettingsView.jsx';
+---
+
+<AdminLayout
+  title="SMTP Settings | TradeLogix Studio"
+  headerTitle="SMTP Settings"
+  headerSubtitle="The mail server that sends customer and admin emails, and who receives admin alerts"
+>
+  <AdminSettingsView client:load initialSection="smtp" />
+</AdminLayout>

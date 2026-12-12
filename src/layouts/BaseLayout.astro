@@ -4,6 +4,7 @@ import { ViewTransitions } from 'astro:transitions';
 import SonnerToaster from '../components/react/SonnerToaster.jsx';
 import PageProgressBar from '../components/common/PageProgressBar.astro';
 import { fetchPlatformSettingsApi } from '../services/platformSettingsService.js';
+import { DEFAULT_PLATFORM_NAME, setPlatformName, brandify } from '../utils/brand.js';
 
 export interface Props {
   title?: string;
@@ -14,24 +15,26 @@ export interface Props {
 }
 
 const {
-  title = 'TradeLogix | Next-Gen Tech & Electronics Storefront',
-  description = 'Discover premium audio gear, OLED monitors, mechanical keyboards, and modern lifestyle tech accessories.',
+  title: rawTitle = 'TradeLogix | Next-Gen Tech & Electronics Storefront',
+  description: rawDescription = 'Discover premium audio gear, OLED monitors, mechanical keyboards, and modern lifestyle tech accessories.',
   image = '/og-image.jpg',
   favicon: propFavicon,
   noindex = false,
 } = Astro.props;
 
-let resolvedFavicon = propFavicon;
-if (!resolvedFavicon) {
-  try {
-    const platform = await fetchPlatformSettingsApi();
-    if (platform && platform.favicon) {
-      resolvedFavicon = platform.favicon;
-    }
-  } catch (e) {
-    // fallback
-  }
+// Platform settings: favicon + the platform (brand) name used across the whole site
+let platform = null;
+try {
+  platform = await fetchPlatformSettingsApi();
+} catch (e) {
+  // fallback
 }
+const platformName = (platform?.platformName || '').trim() || DEFAULT_PLATFORM_NAME;
+setPlatformName(platformName);
+const title = brandify(rawTitle);
+const description = brandify(rawDescription);
+
+let resolvedFavicon = propFavicon || platform?.favicon;
 
 const API_URL = import.meta.env.PUBLIC_API_URL || 'http://localhost:6543';
 const formatIconUrl = (url: string | undefined) => {
@@ -55,6 +58,8 @@ else if (finalFavicon.toLowerCase().endsWith('.webp')) iconType = 'image/webp';
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Platform (brand) name from Platform Settings, read by every component via utils/brand.js -->
+    <script is:inline define:vars={{ platformName }}>window.__PLATFORM_NAME__ = platformName;</script>
     <link rel="icon" type={iconType} href={finalFavicon} />
     <link rel="shortcut icon" href={finalFavicon} />
     <link rel="apple-touch-icon" href={finalFavicon} />
@@ -62,9 +67,9 @@ else if (finalFavicon.toLowerCase().endsWith('.webp')) iconType = 'image/webp';
 
     <!-- SEO Meta Tags -->
     <title>{title}</title>
-    <meta name="description" content={description} />
+    {description && <meta name="description" content={description} />}
     <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
+    {description && <meta property="og:description" content={description} />}
     <meta property="og:image" content={image} />
     <meta property="twitter:card" content="summary_large_image" />
     {noindex && <meta name="robots" content="noindex, nofollow" />}
@@ -96,8 +101,7 @@ else if (finalFavicon.toLowerCase().endsWith('.webp')) iconType = 'image/webp';
         var LONG_TTL_ENDPOINTS = [
           '/api/all-categories',
           '/api/settings/footer',
-          '/api/admin/settings/footer',
-          '/api/admin/settings/platform',
+          '/api/settings/platform',
           '/api/pages'
         ];
 
@@ -121,22 +125,25 @@ else if (finalFavicon.toLowerCase().endsWith('.webp')) iconType = 'image/webp';
           return method + ':' + urlStr + authKey;
         }
 
-        function invalidate(urlStr) {
-          if (!urlStr) return;
-          var clean = String(urlStr).split('?')[0];
-          cache.forEach(function(val, key) {
-            if (key.indexOf(clean) !== -1) cache.delete(key);
-          });
+        // Any write empties the whole cache: changing one record also changes lists at other URLs
+        // (DELETE /categories/5 affects /categories and /api/all-categories). Reads already under way
+        // may hold old data, so a new generation stops them from being reused or saved.
+        var generation = 0;
+        function invalidateAll() {
+          generation++;
+          cache.clear();
+          inFlight.clear();
         }
 
         window.fetch = function(url, options) {
           var opts = options || {};
           var method = (opts.method || 'GET').toUpperCase();
 
-          // Mutations (POST, PUT, PATCH, DELETE) bypass cache and invalidate matching resources
+          // Mutations (POST, PUT, PATCH, DELETE) bypass the cache. It is emptied again once the write has
+          // finished, before the caller reloads, in case a read slipped in while it was running.
           if (method !== 'GET' && method !== 'HEAD') {
-            invalidate(typeof url === 'string' ? url : (url && url.url ? url.url : ''));
-            return nativeFetch(url, options);
+            invalidateAll();
+            return nativeFetch(url, options).finally(invalidateAll);
           }
 
           // Opt-out if requested
@@ -160,6 +167,7 @@ else if (finalFavicon.toLowerCase().endsWith('.webp')) iconType = 'image/webp';
           // 2. Coalesce onto active in-flight request if already running
           if (inFlight.has(key)) {
             return inFlight.get(key).then(function(snap) {
+              if (snap.raw) return snap.raw.clone();
               return new Response(snap.bodyText, {
                 status: snap.status,
                 statusText: snap.statusText,
@@ -169,7 +177,14 @@ else if (finalFavicon.toLowerCase().endsWith('.webp')) iconType = 'image/webp';
           }
 
           // 3. Initiate single physical network fetch
+          var startedInGeneration = generation;
           var p = nativeFetch(url, options).then(function(res) {
+            // Files (ZIP, PDF, images…) pass through untouched and uncached: reading them as text corrupts them
+            var type = (res.headers && res.headers.get('content-type')) || '';
+            var disposition = (res.headers && res.headers.get('content-disposition')) || '';
+            if (/attachment/i.test(disposition) || (type && !/json|^text\/|javascript|xml/i.test(type))) {
+              return { raw: res };
+            }
             return res.text().then(function(bodyText) {
               var headersObj = {};
               if (res.headers && typeof res.headers.forEach === 'function') {
@@ -182,18 +197,20 @@ else if (finalFavicon.toLowerCase().endsWith('.webp')) iconType = 'image/webp';
                 headers: headersObj,
                 timestamp: Date.now()
               };
-              if (res.ok && res.status >= 200 && res.status < 300) {
+              if (res.ok && res.status >= 200 && res.status < 300 && startedInGeneration === generation) {
                 cache.set(key, snap);
               }
               return snap;
             });
           }).finally(function() {
-            inFlight.delete(key);
+            if (inFlight.get(key) === p) inFlight.delete(key);
           });
 
           inFlight.set(key, p);
 
           return p.then(function(snap) {
+            // Each caller gets its own copy of a file response (the original is never read)
+            if (snap.raw) return snap.raw.clone();
             return new Response(snap.bodyText, {
               status: snap.status,
               statusText: snap.statusText,
@@ -203,7 +220,7 @@ else if (finalFavicon.toLowerCase().endsWith('.webp')) iconType = 'image/webp';
         };
 
         window.__tradelogix_fetch_intercepted__ = true;
-        window.__clearApiCache__ = function() { cache.clear(); inFlight.clear(); };
+        window.__clearApiCache__ = invalidateAll;
         window.__apiCache__ = cache;
       })();
 
@@ -234,6 +251,87 @@ else if (finalFavicon.toLowerCase().endsWith('.webp')) iconType = 'image/webp';
           }
         };
       }
+    </script>
+
+    <!-- API auth: attaches the signed-in user's access token to requests to OUR API only and, on a
+         401, refreshes it once through authStore's refresh flow and retries. Installed outermost so the
+         cache layer above keys responses per token. Auth endpoints are skipped (refresh must not recurse). -->
+    <script is:inline define:vars={{ apiOrigin: new URL(API_URL).origin }}>
+      (function () {
+        if (typeof window === 'undefined' || window.__tradelogix_auth_fetch__) return;
+        window.__tradelogix_auth_fetch__ = true;
+        var innerFetch = window.fetch;
+
+        function resolveUrl(input) {
+          try {
+            var raw = typeof input === 'string' ? input : (input && input.href) || '';
+            return raw ? new URL(raw, window.location.href) : null;
+          } catch (e) {
+            return null;
+          }
+        }
+        function currentToken() {
+          try {
+            var bridge = window.__tradelogixAuth;
+            var fromStore = bridge && bridge.getToken && bridge.getToken();
+            if (fromStore) return fromStore;
+            var saved = JSON.parse(localStorage.getItem('tradelogix_user') || 'null');
+            return saved && saved.isLoggedIn ? saved.accessToken : null;
+          } catch (e) {
+            return null;
+          }
+        }
+        function hasAuthHeader(options) {
+          var h = options && options.headers;
+          if (!h) return false;
+          return typeof h.has === 'function' ? h.has('Authorization') : Boolean(h.Authorization || h.authorization);
+        }
+        function withToken(options, token) {
+          var opts = Object.assign({}, options || {});
+          var headers = new Headers(opts.headers || {});
+          headers.set('Authorization', 'Bearer ' + token);
+          opts.headers = headers;
+          return opts;
+        }
+        function withoutToken(options) {
+          var opts = Object.assign({}, options || {});
+          var headers = new Headers(opts.headers || {});
+          headers.delete('Authorization');
+          opts.headers = headers;
+          return opts;
+        }
+
+        window.fetch = function (input, options) {
+          // Request objects are passed through untouched (their bodies can't be safely replayed)
+          var url = (typeof input === 'string' || input instanceof URL) ? resolveUrl(input) : null;
+          if (!url || url.origin !== apiOrigin || url.pathname.indexOf('/auth/') !== -1) {
+            return innerFetch(input, options);
+          }
+
+          var token = currentToken();
+          var opts = token && !hasAuthHeader(options) ? withToken(options, token) : options;
+
+          return innerFetch(input, opts).then(function (res) {
+            if (res.status !== 401) return res;
+            var sentToken = hasAuthHeader(opts);
+            // Session is over (refresh failed / unavailable): retry once anonymously so public data
+            // (e.g. the catalogue) still loads. Protected endpoints answer 401 again: keep the original
+            // response then, as the retry's "token missing" would hide what actually went wrong.
+            var anonymousRetry = function () {
+              if (!sentToken) return res;
+              return innerFetch(input, withoutToken(options)).then(function (retried) {
+                return retried.status === 401 ? res : retried;
+              });
+            };
+            var bridge = window.__tradelogixAuth;
+            if (!bridge || !bridge.refresh) return anonymousRetry();
+            return bridge.refresh().then(
+              function (newToken) { return newToken ? innerFetch(input, withToken(options, newToken)) : anonymousRetry(); },
+              function () { return anonymousRetry(); }
+            );
+          });
+        };
+      })();
     </script>
   </head>
   <body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col antialiased selection:bg-brand-500 selection:text-white">

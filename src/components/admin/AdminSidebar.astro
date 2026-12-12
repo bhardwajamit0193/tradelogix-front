@@ -1,64 +1,70 @@
 ---
+import { getPlatformName } from '../../utils/brand.js';
+const platformName = getPlatformName();
 import { Image } from 'astro:assets';
 import logoImg from '../../assets/logo.jpeg';
 
-const { currentPath = '/admin' } = Astro.props;
+const { currentPath = '/logix-portal' } = Astro.props;
 
 // Determine active section
-const isProductsPage = currentPath.startsWith('/admin/products');
-const isCouponsPage = currentPath.startsWith('/admin/coupons');
-const isCustomersPage = currentPath.startsWith('/admin/users');
-const isMediaPage = currentPath.startsWith('/admin/media');
-const isWarehousesPage = currentPath.startsWith('/admin/warehouses');
-const isSettingsPage = currentPath.startsWith('/admin/settings');
+const isProductsPage = currentPath.startsWith('/logix-portal/products');
+const isCouponsPage = currentPath.startsWith('/logix-portal/coupons');
+const isCustomersPage = currentPath.startsWith('/logix-portal/users');
+const isMediaPage = currentPath.startsWith('/logix-portal/media');
+const isWarehousesPage = currentPath.startsWith('/logix-portal/warehouses');
+const isSettingsPage = currentPath.startsWith('/logix-portal/settings');
 
 // Get active status parameter from Astro.url
 const statusQuery = Astro.url.searchParams.get('status') || '';
 
 const navItems = [
-  { label: 'Overview', path: '/admin', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
-  { label: 'Customer Orders', path: '/admin/orders', icon: 'M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z' },
-  { label: 'Pages', path: '/admin/pages', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
+  { label: 'Overview', path: '/logix-portal', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
+  { label: 'Customer Orders', path: '/logix-portal/orders', icon: 'M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z' },
+  { label: 'Cart Links', path: '/logix-portal/cart-links', icon: 'M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1' },
+  { label: 'Pages', path: '/logix-portal/pages', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
 ];
 
 const productSubItems = [
-  { label: 'All Products',  path: '/admin/products' },
-  { label: 'Add New',       path: '/admin/products/add' },
-  { label: 'Categories',    path: '/admin/products/categories' },
-  { label: 'Tags',          path: '/admin/products/tags' },
+  { label: 'All Products',  path: '/logix-portal/products' },
+  { label: 'Add New',       path: '/logix-portal/products/add' },
+  { label: 'Categories',    path: '/logix-portal/products/categories' },
+  { label: 'Tags',          path: '/logix-portal/products/tags' },
 ];
 
 const couponSubItems = [
-  { label: 'All Coupons',   path: '/admin/coupons' },
-  { label: 'Add New',       path: '/admin/coupons/add' },
+  { label: 'All Coupons',   path: '/logix-portal/coupons' },
+  { label: 'Add New',       path: '/logix-portal/coupons/add' },
 ];
 
 const mediaSubItems = [
-  { label: 'Library',  path: '/admin/media' },
-  { label: 'Add New',  path: '/admin/media/new' },
+  { label: 'Library',  path: '/logix-portal/media' },
+  { label: 'Add New',  path: '/logix-portal/media/new' },
 ];
 
 const warehouseSubItems = [
-  { label: 'Warehouses',         path: '/admin/warehouses' },
-  { label: 'All Products Stock', path: '/admin/warehouses/all-products' },
+  { label: 'Warehouses',         path: '/logix-portal/warehouses' },
+  { label: 'All Products Stock', path: '/logix-portal/warehouses/all-products' },
 ];
 
 const customerSubItems = [
-  { label: 'Pending Approval', status: 'pending', path: '/admin/users?status=pending' },
-  { label: 'Approved Customers', status: 'approved', path: '/admin/users?status=approved' },
-  { label: 'Rejected Profiles', status: 'rejected', path: '/admin/users?status=rejected' },
-  { label: 'All Customers', status: 'all', path: '/admin/users?status=all' }
+  { label: 'Pending Approval', status: 'pending', path: '/logix-portal/users?status=pending' },
+  { label: 'Approved Customers', status: 'approved', path: '/logix-portal/users?status=approved' },
+  { label: 'Rejected Profiles', status: 'rejected', path: '/logix-portal/users?status=rejected' },
+  { label: 'All Customers', status: 'all', path: '/logix-portal/users?status=all' }
 ];
 
 const settingsSubItems = [
-  { label: 'Platform Settings', path: '/admin/settings/platform' },
-  { label: 'Footer Settings', path: '/admin/settings/footer' },
-  { label: 'SMTP Settings', path: '/admin/settings/smtp' },
-  { label: 'Email Templates', path: '/admin/settings/templates' },
-  { label: 'Payment Settings', path: '/admin/settings/payments' },
+  { label: 'Platform Settings', path: '/logix-portal/settings/platform' },
+  { label: 'Footer Settings', path: '/logix-portal/settings/footer' },
+  { label: 'SMTP Settings', path: '/logix-portal/settings/smtp' },
+  { label: 'Email Templates', path: '/logix-portal/settings/templates' },
+  { label: 'Payment Settings', path: '/logix-portal/settings/payments' },
+  { label: 'GST Search API', path: '/logix-portal/settings/gst-api' },
+  { label: 'Backups', path: '/logix-portal/settings/backups' },
+  { label: 'Admin Profile', path: '/logix-portal/settings/profile' },
 ];
 
-const isCustomersListPage = currentPath === '/admin/users' || currentPath === '/admin/users/';
+const isCustomersListPage = currentPath === '/logix-portal/users' || currentPath === '/logix-portal/users/';
 
 // Helper to determine if a specific child status is active
 const isSubItemActive = (subStatus) => {
@@ -89,10 +95,10 @@ const isSubItemActive = (subStatus) => {
   <div class="p-5 sm:p-6 space-y-6 flex-1 overflow-y-auto custom-sidebar-scroll">
     <!-- Brand Header with Close Button on Mobile -->
     <div class="flex items-center justify-between">
-      <a href="/admin" class="flex items-center gap-3">
+      <a href="/logix-portal" class="flex items-center gap-3">
         <Image
           src={logoImg}
-          alt="TradeLogix Logo"
+          alt={`${platformName} Logo`}
           loading="eager"
           class="h-12 w-auto object-contain rounded-lg hover:scale-105 transition-transform"
         />
@@ -115,7 +121,8 @@ const isSubItemActive = (subStatus) => {
       <p class="px-3 text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Main Menu</p>
       
       {navItems.map((item) => {
-        const isActive = currentPath === item.path;
+        // Sub-pages (e.g. /logix-portal/cart-links/<id>) keep their section highlighted
+        const isActive = currentPath === item.path || (item.path !== '/logix-portal' && currentPath.startsWith(`${item.path}/`));
         return (
           <a
             href={item.path}

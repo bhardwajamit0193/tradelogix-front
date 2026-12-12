@@ -1,0 +1,13 @@
+---
+import CustomerDashboardLayout from '../../layouts/CustomerDashboardLayout.astro';
+import MyCartLinks from '../../components/react/MyCartLinks.jsx';
+---
+
+<CustomerDashboardLayout
+  title="My Cart Links | TradeLogix"
+  activeTab="cart-links"
+  pageTitle="My Cart Links"
+  pageSubtitle="Carts our team prepared for you. Open one to fill your cart and go to checkout."
+>
+  <MyCartLinks client:load />
+</CustomerDashboardLayout>

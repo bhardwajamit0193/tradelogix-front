@@ -17,7 +17,7 @@ import {
   Loader2,
 } from 'lucide-react';
 
-import { getFullInvoiceUrl } from '../../utils/invoiceUtils.js';
+import { openInvoicePdf } from '../../utils/invoiceUtils.js';
 
 export default function CustomerOrdersView() {
   const user = useStore(userStore);
@@ -80,8 +80,8 @@ export default function CustomerOrdersView() {
       toast.info('The tax invoice PDF has not been uploaded by the merchant yet. Please check back soon.');
       return;
     }
-    const fullUrl = getFullInvoiceUrl(order.invoicePdfUrl);
-    window.open(fullUrl, '_blank');
+    // Served by the authenticated API endpoint (no public file links)
+    openInvoicePdf(order, { download: true }).catch((err) => toast.error(err.message || 'Could not open the invoice PDF'));
   };
 
   if (loading) {

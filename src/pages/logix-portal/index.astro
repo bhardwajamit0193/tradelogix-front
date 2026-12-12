@@ -1,0 +1,13 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import AnalyticsOverview from '../../components/react/AnalyticsOverview.jsx';
+---
+
+<AdminLayout
+  title="Admin Overview | TradeLogix Studio"
+  headerTitle="Executive Dashboard"
+  headerSubtitle="Real-time sales performance, active metrics, and recent order stream"
+>
+  <!-- React Island: Dynamic Live Metrics, Monthly Trends, & Recent Orders -->
+  <AnalyticsOverview client:load />
+</AdminLayout>

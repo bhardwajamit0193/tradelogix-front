@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import {
   fetchOrdersApi,
 } from '../../services/orderService.js';
-import { formatPrice } from '../../utils/formatters.js';
+import { formatPrice, formatOrderDate } from '../../utils/formatters.js';
 import {
   Search,
   Eye,
@@ -117,6 +117,8 @@ export default function OrderTable() {
         return 'bg-sky-100 text-sky-800 border-sky-300';
       case 'Processing':
         return 'bg-blue-100 text-blue-800 border-blue-300';
+      case 'Confirmed':
+        return 'bg-teal-100 text-teal-800 border-teal-300';
       case 'Cancelled':
         return 'bg-rose-100 text-rose-800 border-rose-300';
       default:
@@ -140,6 +142,14 @@ export default function OrderTable() {
         </span>
       );
     }
+    // Online payment not completed yet (orders placed before unpaid checkouts stopped creating orders)
+    if (st === 'Pending Payment' || st === 'Pending Deposit') {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 inline-flex items-center gap-1">
+          <Clock className="w-2.5 h-2.5" /> Awaiting Payment
+        </span>
+      );
+    }
     if (st.includes('Partial')) {
       return (
         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 inline-flex items-center gap-1">
@@ -147,9 +157,17 @@ export default function OrderTable() {
         </span>
       );
     }
+    if (order.paymentMethod === 'COD' || st.includes('COD')) {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200 inline-flex items-center gap-1">
+          <DollarSign className="w-2.5 h-2.5" /> COD
+        </span>
+      );
+    }
+    // Anything else (e.g. Refunded): show the stored status as-is
     return (
       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200 inline-flex items-center gap-1">
-        <DollarSign className="w-2.5 h-2.5" /> COD
+        {st}
       </span>
     );
   };
@@ -184,6 +202,7 @@ export default function OrderTable() {
             >
               <option value="All">All Gateways</option>
               <option value="Razorpay">Razorpay Gateway</option>
+              <option value="HDFC">HDFC SmartGateway</option>
               <option value="OfflineTransfer">Offline Bank Transfer</option>
               <option value="PartialCOD">Partial COD</option>
               <option value="COD">Standard COD</option>
@@ -195,7 +214,7 @@ export default function OrderTable() {
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap pl-1">
               Status:
             </span>
-            {['All', 'Pending', 'Processing', 'Dispatched', 'Delivered', 'Cancelled'].map((st) => (
+            {['All', 'Pending', 'Confirmed', 'Processing', 'Dispatched', 'Delivered', 'Cancelled'].map((st) => (
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
@@ -273,7 +292,7 @@ export default function OrderTable() {
               ) : (
                 paginatedOrders.map((order) => {
                   const totalVal = parseFloat(order.totalAmount || order.total || 0);
-                  const orderDetailUrl = `/admin/orders/${order.id}`;
+                  const orderDetailUrl = `/logix-portal/orders/${order.id}`;
 
                   return (
                     <tr key={order.id} className="hover:bg-slate-50/80 transition-colors">
@@ -285,7 +304,7 @@ export default function OrderTable() {
                         >
                           {order.id}
                         </a>
-                        <div className="text-[11px] text-slate-400">{order.date || 'Recent'}</div>
+                        <div className="text-[11px] text-slate-400">{formatOrderDate(order)}</div>
                       </td>
 
                       {/* Customer */}
@@ -299,6 +318,8 @@ export default function OrderTable() {
                         <div className="font-semibold text-slate-800">
                           {order.paymentMethod === 'Razorpay'
                             ? 'Razorpay Gateway'
+                            : order.paymentMethod === 'HDFC'
+                            ? 'HDFC SmartGateway'
                             : order.paymentMethod === 'OfflineTransfer'
                               ? 'Offline Bank Transfer'
                               : order.paymentMethod === 'PartialCOD'

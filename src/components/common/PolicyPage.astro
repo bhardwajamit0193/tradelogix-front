@@ -1,0 +1,137 @@
+---
+/**
+ * Shared layout for the policy pages (Privacy, Terms, Refund, Shipping). All text comes from the page
+ * saved in Admin → Pages: title, body, header badge/subtitle and sidebar heading (see parsePolicyContent),
+ * the "Last updated" date, and the sidebar list of published policy pages with their nav labels.
+ * Empty fields are hidden.
+ */
+import ShopLayout from '../../layouts/ShopLayout.astro';
+import {
+  fetchPageBySlugApi,
+  fetchPublicPagesApi,
+  parsePolicyContent,
+  POLICY_PAGE_SLUGS,
+  POLICY_PAGE_DEFAULTS,
+} from '../../services/pagesService.js';
+
+interface Props {
+  slug: string;
+}
+
+const { slug } = Astro.props;
+
+let page = null;
+let allPages = [];
+try {
+  [page, allPages] = await Promise.all([fetchPageBySlugApi(slug), fetchPublicPagesApi()]);
+} catch (e) {
+  // fall back to an empty page
+}
+
+const { html, badge, subtitle, navHeading } = parsePolicyContent(page?.content, slug);
+const accent = POLICY_PAGE_DEFAULTS[slug]?.accent || 'brand';
+const dotClass = accent === 'amber' ? 'bg-amber-400' : accent === 'emerald' ? 'bg-emerald-400' : 'bg-brand-400';
+
+const title = page?.title || '';
+const pageTitle = page?.metaTitle || title;
+const pageDesc = page?.metaDescription || '';
+
+const lastUpdated = page?.updatedAt
+  ? new Date(page.updatedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' })
+  : '';
+
+// Sidebar: published policy pages, in the admin's navigation order, labelled by their nav label
+const policyLinks = (Array.isArray(allPages) ? allPages : [])
+  .filter((p) => POLICY_PAGE_SLUGS.includes(p.slug) && p.isPublished !== false)
+  .sort((a, b) => (a.navOrder ?? 0) - (b.navOrder ?? 0))
+  .map((p) => ({ slug: p.slug, label: p.navLabel || p.title, active: p.slug === slug }));
+
+const API_URL = import.meta.env.PUBLIC_API_URL || 'http://localhost:6543';
+const resolveMediaUrl = (url) => {
+  if (!url) return '';
+  if (url.startsWith('/uploads/')) return `${API_URL}${url}`;
+  return url;
+};
+
+// Long-lived CDN Edge Cache for static informational page
+Astro.response.headers.set(
+  'Cache-Control',
+  'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+);
+---
+
+<ShopLayout
+  title={pageTitle}
+  description={pageDesc}
+  image={page?.metaImage ? resolveMediaUrl(page.metaImage) : undefined}
+>
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-8">
+    <!-- Hero Header Banner with Glassmorphism -->
+    <div class="relative rounded-3xl overflow-hidden shadow-xl border border-slate-200/80 bg-gradient-to-br from-slate-900 via-brand-950 to-slate-900 text-white p-8 sm:p-12">
+      <div class="absolute -top-24 -right-24 w-80 h-80 bg-brand-500/20 rounded-full blur-3xl pointer-events-none"></div>
+      <div class="absolute -bottom-24 -left-24 w-80 h-80 bg-indigo-500/20 rounded-full blur-3xl pointer-events-none"></div>
+
+      <div class="relative z-10 max-w-3xl space-y-4">
+        {badge && (
+          <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-brand-500/10 border border-brand-400/30 text-brand-300 text-xs font-bold uppercase tracking-wider backdrop-blur-md">
+            <span class={`w-2 h-2 rounded-full ${dotClass} animate-pulse`}></span>
+            <span>{badge}</span>
+          </div>
+        )}
+
+        {title && (
+          <h1 class="font-display font-black text-3xl sm:text-5xl text-white tracking-tight leading-tight">
+            {title}
+          </h1>
+        )}
+
+        {(lastUpdated || subtitle) && (
+          <p class="text-xs sm:text-sm text-slate-300 flex flex-wrap items-center gap-x-4 gap-y-1">
+            {lastUpdated && <span>Last updated: {lastUpdated}</span>}
+            {lastUpdated && subtitle && <span>•</span>}
+            {subtitle && <span>{subtitle}</span>}
+          </p>
+        )}
+      </div>
+    </div>
+
+    <!-- 2-Column Layout -->
+    <div class={`grid grid-cols-1 gap-8 items-start ${policyLinks.length > 1 ? 'lg:grid-cols-12' : ''}`}>
+      <!-- Main Content Column -->
+      <div class={`${policyLinks.length > 1 ? 'lg:col-span-8' : ''} bg-white rounded-3xl border border-slate-200/90 shadow-xs p-6 sm:p-10 lg:p-12`}>
+        {html
+          ? <div class="policy-prose" set:html={html} />
+          : <p class="text-slate-400 italic text-sm">This page has no content yet.</p>}
+      </div>
+
+      <!-- Sticky Sidebar: other policy pages -->
+      {policyLinks.length > 1 && (
+        <div class="lg:col-span-4 space-y-6 lg:sticky lg:top-24">
+          <div class="p-6 rounded-3xl bg-white border border-slate-200/90 shadow-xs space-y-4">
+            {navHeading && (
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-[20px] text-brand-600">policy</span>
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-800">{navHeading}</h3>
+              </div>
+            )}
+
+            <nav class="space-y-1 text-xs font-bold">
+              {policyLinks.map((link) => (
+                <a
+                  href={`/${link.slug}`}
+                  class={link.active
+                    ? 'flex items-center justify-between p-3 rounded-2xl bg-brand-50 text-brand-700 border border-brand-200 transition-all'
+                    : 'flex items-center justify-between p-3 rounded-2xl text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-all'}
+                  aria-current={link.active ? 'page' : undefined}
+                >
+                  <span>{link.label}</span>
+                  <span class={`material-symbols-outlined text-[16px] ${link.active ? '' : 'text-slate-400'}`}>chevron_right</span>
+                </a>
+              ))}
+            </nav>
+          </div>
+        </div>
+      )}
+    </div>
+  </div>
+</ShopLayout>

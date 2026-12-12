@@ -1,0 +1,14 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import CustomerManager from '../../components/react/CustomerManager.jsx';
+---
+
+<AdminLayout
+  title="Customer Directory | TradeLogix Studio"
+  headerTitle="Customer Directory & Profiles"
+  headerSubtitle="Manage customer accounts, lifetime value metrics, and B2B approval status"
+>
+  <!-- React Island: B2B Customers Manager Directory -->
+  <CustomerManager client:load />
+</AdminLayout>
+

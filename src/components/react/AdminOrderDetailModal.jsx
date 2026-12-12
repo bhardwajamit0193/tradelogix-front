@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { toast } from 'sonner';
-import { formatPrice } from '../../utils/formatters.js';
+import { formatPrice, formatOrderDate } from '../../utils/formatters.js';
+import { getPaymentFeeLabel } from '../../utils/paymentFee.js';
 import {
   X,
   FileText,
@@ -121,7 +122,7 @@ export default function AdminOrderDetailModal({ order, isOpen, onClose, onUpdate
                 <h3 className="font-display font-extrabold text-base sm:text-lg text-white">
                   Order Details: <span className="font-mono text-brand-400">{order.id}</span>
                 </h3>
-                <span className="text-slate-400 text-xs hidden sm:inline">• Placed on {order.date}</span>
+                <span className="text-slate-400 text-xs hidden sm:inline">• Placed on {formatOrderDate(order)}</span>
               </div>
               <p className="text-slate-400 text-[11px]">
                 Complete customer, payment verification, and fulfillment dispatch lifecycle
@@ -233,7 +234,10 @@ export default function AdminOrderDetailModal({ order, isOpen, onClose, onUpdate
                 <span>Payment Meta Box & Audit Trail</span>
               </div>
               <span className="font-mono text-slate-500 text-[11px]">
-                Method: <strong className="text-slate-900">{order.paymentMethod}</strong>
+                Method: <strong className="text-slate-900">{order.paymentMethod}{parseFloat(order.paymentFee || 0) > 0 ? ` (+ ${getPaymentFeeLabel(order.paymentMethod)})` : ''}</strong>
+              {(order.razorpayPaymentMethod || order.hdfcPaymentMethod) && (
+                <> · Paid with: <strong className="text-slate-900">{order.razorpayPaymentMethod || order.hdfcPaymentMethod}</strong></>
+              )}
               </span>
             </div>
 
@@ -245,6 +249,8 @@ export default function AdminOrderDetailModal({ order, isOpen, onClose, onUpdate
                   <div className="font-bold text-slate-900 text-xs mt-0.5">
                     {order.paymentMethod === 'Razorpay'
                       ? 'Razorpay Online Gateway (100% Paid)'
+                      : order.paymentMethod === 'HDFC'
+                      ? 'HDFC SmartGateway (100% Paid)'
                       : order.paymentMethod === 'OfflineTransfer'
                       ? 'Offline Bank Transfer (NEFT/RTGS)'
                       : order.paymentMethod === 'PartialCOD'
@@ -272,6 +278,15 @@ export default function AdminOrderDetailModal({ order, isOpen, onClose, onUpdate
                     <div className="font-mono text-xs text-brand-700 font-bold mt-0.5 flex flex-wrap gap-4">
                       <span>Payment ID: {order.razorpayPaymentId}</span>
                       {order.razorpayOrderId && <span className="text-slate-500">Order ID: {order.razorpayOrderId}</span>}
+                    </div>
+                  </div>
+                )}
+                {order.hdfcTxnId && (
+                  <div className="p-3 bg-white rounded-xl border border-slate-200 sm:col-span-2 md:col-span-3">
+                    <span className="text-slate-400 text-[10px] uppercase font-bold">HDFC SmartGateway IDs</span>
+                    <div className="font-mono text-xs text-brand-700 font-bold mt-0.5 flex flex-wrap gap-4">
+                      <span>Transaction ID: {order.hdfcTxnId}</span>
+                      <span className="text-slate-500">Order ID: {order.hdfcOrderId}</span>
                     </div>
                   </div>
                 )}
@@ -462,40 +477,34 @@ export default function AdminOrderDetailModal({ order, isOpen, onClose, onUpdate
 
             <div className="bg-slate-50/80 p-5 border-t border-slate-200 space-y-1.5 text-xs">
               <div className="flex justify-between text-slate-600">
-                <span>Subtotal (Net)</span>
-                <span className="font-semibold text-slate-900">{formatPrice(order.subtotal || order.total * 0.847)}</span>
+                <span>Subtotal</span>
+                <span className="font-semibold text-slate-900">
+                  {formatPrice(order.subtotal || parseFloat(order.total || 0) + parseFloat(order.discountAmount || 0))}
+                </span>
               </div>
 
-              {/* Applied Coupon Discount */}
-              {(() => {
-                const explicitDisc = order.discountAmount !== undefined && order.discountAmount !== null ? parseFloat(order.discountAmount) : 0;
-                const couponCode = order.couponCode;
-                const orderTot = parseFloat(order.total || order.totalAmount || 0);
-                const orderSub = parseFloat(order.subtotal || 0);
-                const diff = orderSub > 0 && orderTot > 0 ? (orderSub * 1.18 - orderTot) : 0;
-                const implicitDisc = diff > 5 ? Math.round(diff / 1.18) : 0;
-                const finalDisc = explicitDisc > 0 ? explicitDisc : implicitDisc;
-                const displayCode = couponCode || (finalDisc > 0 ? 'FLAT10%' : '');
+              {/* Coupon discount — only when one was actually applied to this order */}
+              {parseFloat(order.discountAmount || 0) > 0 && (
+                <div className="flex items-center justify-between text-emerald-700 font-semibold">
+                  <span className="flex items-center gap-1">
+                    <Tag className="w-3.5 h-3.5 text-emerald-600" /> Coupon Discount{order.couponCode ? ` (${order.couponCode})` : ''}
+                  </span>
+                  <span>- {formatPrice(order.discountAmount)}</span>
+                </div>
+              )}
 
-                if (finalDisc > 0 || displayCode) {
-                  return (
-                    <div className="flex items-center justify-between text-emerald-700 font-semibold">
-                      <span className="flex items-center gap-1">
-                        <Tag className="w-3.5 h-3.5 text-emerald-600" /> Coupon Discount {displayCode ? `(${displayCode})` : ''}
-                      </span>
-                      <span>- {formatPrice(finalDisc > 0 ? finalDisc : 1500)}</span>
-                    </div>
-                  );
-                }
-                return null;
-              })()}
+              {parseFloat(order.paymentFee || 0) > 0 && (
+                <div className="flex items-center justify-between text-slate-600">
+                  <span>{getPaymentFeeLabel(order.paymentMethod)}</span>
+                  <span className="font-semibold text-slate-900">+ {formatPrice(order.paymentFee)}</span>
+                </div>
+              )}
 
-              <div className="flex justify-between text-slate-600">
-                <span>GST (18% B2B Input)</span>
-                <span className="font-semibold text-slate-900">{formatPrice(order.taxAmount || order.total * 0.153)}</span>
-              </div>
               <div className="pt-2 border-t border-slate-200 flex justify-between items-center text-sm font-bold text-slate-900">
-                <span>Grand Total</span>
+                <div>
+                  <span>Grand Total</span>
+                  <span className="block text-[10px] font-normal text-slate-400">Inclusive of all taxes</span>
+                </div>
                 <span className="font-display text-base text-brand-600">{formatPrice(order.total)}</span>
               </div>
             </div>
@@ -537,7 +546,7 @@ export default function AdminOrderDetailModal({ order, isOpen, onClose, onUpdate
               </a>
             ) : (
               <a
-                href={`/admin/orders/${order.id}`}
+                href={`/logix-portal/orders/${order.id}`}
                 className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold transition-colors flex items-center gap-2"
               >
                 <FileText className="w-4 h-4" /> Go to Order Details

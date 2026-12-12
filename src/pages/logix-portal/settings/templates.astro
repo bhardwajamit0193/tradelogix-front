@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import AdminSettingsView from '../../../components/react/AdminSettingsView.jsx';
+---
+
+<AdminLayout
+  title="Email Templates | TradeLogix Studio"
+  headerTitle="Email Templates"
+  headerSubtitle="Subject and content of each email the shop sends"
+>
+  <AdminSettingsView client:load initialSection="templates" />
+</AdminLayout>

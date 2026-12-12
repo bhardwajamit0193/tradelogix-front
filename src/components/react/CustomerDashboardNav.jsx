@@ -1,6 +1,7 @@
 import React from 'react';
 import { useStore } from '@nanostores/react';
 import { userStore, logoutUser } from '../../store/authStore.js';
+import { formatIndianPhone } from '../../utils/phone.js';
 import {
   LayoutDashboard,
   Package,
@@ -54,7 +55,7 @@ export default function CustomerDashboardNav({ activeTab = 'overview' }) {
             <h3 className="font-bold text-sm text-slate-900 truncate">
               {user?.name || user?.firmName || 'Valued Customer'}
             </h3>
-            <p className="text-xs text-slate-500 truncate">{user?.email || user?.mobileNumber || 'Verified Account'}</p>
+            <p className="text-xs text-slate-500 truncate">{user?.email || formatIndianPhone(user?.mobileNumber) || 'Verified Account'}</p>
           </div>
         </div>
 
@@ -93,7 +94,7 @@ export default function CustomerDashboardNav({ activeTab = 'overview' }) {
 
         {user?.role === 'Admin' && (
           <a
-            href="/admin"
+            href="/logix-portal"
             className="flex items-center justify-between px-4 py-3 rounded-2xl text-xs font-bold text-indigo-700 hover:bg-indigo-50 transition-all border-t border-slate-100 mt-2"
           >
             <div className="flex items-center gap-3">

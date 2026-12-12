@@ -50,11 +50,13 @@ export async function fetchShopProductsApi({
         sku: p.sku || '',
         category: p.category || (p.categories && p.categories[0]?.name) || 'Hardware',
         categories: p.categories || [],
-        price: parseFloat(p.price) || 0,
+        // null when the API withholds prices (anonymous request, e.g. server-side render); ProductCard
+        // then loads the signed-in buyer's own price instead of showing ₹0
+        price: p.price === null || p.price === undefined ? null : (parseFloat(p.price) || 0),
         originalPrice: p.originalPrice ? parseFloat(p.originalPrice) : null,
         pricing: p.pricing || null,
         tiers: (p.pricing?.tiers && Array.isArray(p.pricing.tiers)) ? p.pricing.tiers : (p.tiers || []),
-        basePrice: p.pricing?.basePrice ? parseFloat(p.pricing.basePrice) : (parseFloat(p.price) || 0),
+        basePrice: p.pricing?.basePrice ? parseFloat(p.pricing.basePrice) : (p.price === null || p.price === undefined ? null : (parseFloat(p.price) || 0)),
         rating: p.rating || 0,
         reviewCount: p.reviewCount || 0,
         inStock: p.inStock !== false && (p.stockCount === undefined || p.stockCount > 0),
@@ -95,33 +97,44 @@ export async function fetchSectionProducts(sectionConfig = {}, fallbackType = 'l
     mode = 'automatic',
     selectedCategoryIds = [],
     selectedProductIds = [],
-    limit = 4,
+    limit: rawLimit = 4,
     autoCriteria = 'sales',
   } = sectionConfig;
 
+  // Home product sections show at most 8 products
+  const MAX_SECTION_PRODUCTS = 8;
+  const limit = Math.min(rawLimit || 4, MAX_SECTION_PRODUCTS);
+
   // Fetch all available products from Database
-  const dbProducts = await fetchShopProductsApi({ limit: 50 });
+  const dbProducts = await fetchShopProductsApi({ limit: 100 });
 
   if (!Array.isArray(dbProducts) || dbProducts.length === 0) {
     return [];
   }
 
-  // 1. Manual Product Selection Mode
+  // 1. Manual Product Selection Mode — keep the admin's drag-and-drop order
   if (mode === 'manual' && Array.isArray(selectedProductIds) && selectedProductIds.length > 0) {
-    const matched = dbProducts.filter(
-      (p) => selectedProductIds.includes(p.id) || selectedProductIds.includes(p.slug)
-    );
+    // The API returns at most 100 products per page: picks further down the catalogue
+    // (e.g. product 120 of 150) are loaded from the next pages instead of being dropped
+    const pool = [...dbProducts];
+    const isFound = (key) => pool.some((p) => p.id === key || p.slug === key);
+    for (let page = 2; page <= 20 && !selectedProductIds.every(isFound); page++) {
+      const more = await fetchShopProductsApi({ limit: 100, page });
+      if (!Array.isArray(more) || more.length === 0) break;
+      pool.push(...more);
+      if (more.length < 100) break;
+    }
+    const matched = selectedProductIds
+      .map((key) => pool.find((p) => p.id === key || p.slug === key))
+      .filter(Boolean);
     if (matched.length > 0) {
-      return matched.slice(0, limit || 4);
+      return matched.slice(0, MAX_SECTION_PRODUCTS);
     }
   }
 
-  // 2. Category Filter Mode
-  if (
-    (mode === 'category' || (Array.isArray(selectedCategoryIds) && selectedCategoryIds.length > 0)) &&
-    Array.isArray(selectedCategoryIds) &&
-    selectedCategoryIds.length > 0
-  ) {
+  // 2. Legacy Category Filter Mode (no longer offered in the admin; kept for previously saved configs).
+  //    Leftover selectedCategoryIds are ignored in automatic/manual modes.
+  if (mode === 'category' && Array.isArray(selectedCategoryIds) && selectedCategoryIds.length > 0) {
     const matched = dbProducts.filter((p) =>
       selectedCategoryIds.some((cVal) => {
         const cValStr = String(cVal).toLowerCase();

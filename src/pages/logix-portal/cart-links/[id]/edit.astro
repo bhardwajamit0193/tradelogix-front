@@ -1,0 +1,14 @@
+---
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import { CartLinkEditor } from '../../../../components/react/CartLinks.jsx';
+
+const { id } = Astro.params;
+---
+
+<AdminLayout
+  title="Edit Cart Link | TradeLogix Studio"
+  headerTitle="Edit Cart Link"
+  headerSubtitle="Change the products or expiry. Only possible until the customer opens the link."
+>
+  <CartLinkEditor linkId={id} client:load />
+</AdminLayout>
