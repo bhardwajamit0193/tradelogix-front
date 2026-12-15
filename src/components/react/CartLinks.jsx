@@ -62,7 +62,7 @@ export const unitPriceFor = (p, qty) => {
 const customerName = (c) => c?.firmName || c?.ownerName || c?.email || c?.mobileNumber || 'Customer';
 
 /** Previous / Next with "Page X of Y"; just the count when everything fits on one page */
-function Pager({ info, loading, noun, onPage }) {
+export function Pager({ info, loading, noun, onPage }) {
   const { page = 1, totalPages = 1, total = 0 } = info || {};
   if (totalPages <= 1) return total > 0 ? <p className="text-[11px] text-slate-500">{total} {noun}</p> : null;
   const btn = 'inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed';

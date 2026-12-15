@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import PushNotificationsManager from '../../components/react/PushNotificationsManager.jsx';
+---
+
+<AdminLayout
+  title="Push Notifications | TradeLogix Studio"
+  headerTitle="Push Notifications"
+  headerSubtitle="Send a message to the phones of everyone who uses the mobile app"
+>
+  <PushNotificationsManager client:load />
+</AdminLayout>
