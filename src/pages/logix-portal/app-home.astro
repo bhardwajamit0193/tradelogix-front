@@ -1,0 +1,12 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import AppHomeManager from '../../components/react/AppHomeManager.jsx';
+---
+
+<AdminLayout
+  title="App Home | TradeLogix Studio"
+  headerTitle="App Home"
+  headerSubtitle="Choose what customers see on the home screen of the mobile app"
+>
+  <AppHomeManager client:load />
+</AdminLayout>

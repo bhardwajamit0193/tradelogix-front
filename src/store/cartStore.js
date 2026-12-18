@@ -1,3 +1,4 @@
+import { openLiveEvents } from '../utils/liveEvents.js';
 import { atom, computed } from 'nanostores';
 import { toast } from 'sonner';
 import { fetchWithAuth, onBeforeLogout, userStore } from './authStore.js';
@@ -456,13 +457,18 @@ export const toggleCart = (openState) => {
 // A signed-in buyer has one cart on the server (/api/cart), shared with the mobile app. This browser
 // keeps its local copy (prices, tiers, images) and syncs ids, variants and quantities:
 //   - sign-in: the local cart is merged into the saved one (same product: the larger quantity wins)
-//   - page load / tab shown again: the saved cart is loaded (after sending any unsent change)
-//   - every change: the whole cart is sent, 600 ms after the last change (last write wins)
+//   - every change: the whole cart is sent, 600 ms after the last change, with the version it was made on.
+//     If another device changed the cart meanwhile (409), its cart is loaded and only the lines changed
+//     here are applied on top
+//   - while the tab is visible, a live connection announces changes made on other devices; without one
+//     the cart is checked about every 30 s. Page load and returning to the tab also load the saved cart
 //   - sign-out: the local cart is cleared; it stays saved on the account
 // Guests and admins keep a local-only cart. Failed syncs never block the cart; they retry later.
+// The app does the same in tradelogix-app/src/lib/cart.tsx.
 
 const SYNC_DELAY_MS = 600;
-const DIRTY_KEY = 'tradelogix_cart_unsynced';
+const RETRY_MS = 30_000;
+const BASE_KEY = 'tradelogix_cart_base';
 // The account this browser's cart was last synced with. Without it (first sync, or carts kept from
 // before sync existed) the local cart is merged in rather than replaced by the saved one.
 const SYNCED_USER_KEY = 'tradelogix_cart_synced_user';
@@ -475,55 +481,65 @@ const syncUser = () => {
 const cartLines = (items) =>
   (items || []).map((i) => ({ productId: String(i.id), variant: i.variant || 'Default', quantity: Number(i.quantity) || 0 })).filter((l) => l.quantity > 0);
 
-const signature = (lines) =>
-  lines.map((l) => `${l.productId}::${l.variant}::${l.quantity}`).sort().join('|');
+const lineKey = (l) => `${l.productId}::${l.variant}`;
+const signature = (lines) => lines.map((l) => `${lineKey(l)}::${l.quantity}`).sort().join('|');
 
-let lastSyncedSignature = null;
-let syncTimer = null;
-
-const setDirty = (dirty) => {
+const readStorage = (key) => {
   try {
-    if (dirty) localStorage.setItem(DIRTY_KEY, '1');
-    else localStorage.removeItem(DIRTY_KEY);
-  } catch {}
-};
-const syncedUser = () => {
-  try {
-    return localStorage.getItem(SYNCED_USER_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 };
-const setSyncedUser = (id) => {
+const writeStorage = (key, value) => {
   try {
-    if (id) localStorage.setItem(SYNCED_USER_KEY, String(id));
-    else localStorage.removeItem(SYNCED_USER_KEY);
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
   } catch {}
 };
-const isDirty = () => {
-  try {
-    return localStorage.getItem(DIRTY_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
+const syncedUser = () => readStorage(SYNCED_USER_KEY);
+const setSyncedUser = (id) => writeStorage(SYNCED_USER_KEY, id ? String(id) : '');
 
-const cartApi = async (method, path, lines) => {
+/** The saved cart as this browser last saw it: `{ lines, version }`. A local cart that differs has unsent changes. */
+let base = { lines: [] };
+const setBase = (lines, version) => {
+  base = { lines, version };
+  writeStorage(BASE_KEY, JSON.stringify(base));
+};
+const hasUnsentChange = () => signature(cartLines(cartItems.get())) !== signature(base.lines);
+
+let syncTimer = null;
+
+const cartApi = async (method, path, lines, baseVersion) => {
   const res = await fetchWithAuth(`${API_URL}/api/cart${path}`, {
     method,
+    cache: 'no-store', // the page's 30 s cache would bring back an old cart
     headers: { 'Content-Type': 'application/json' },
-    ...(lines ? { body: JSON.stringify({ items: lines }) } : {}),
+    ...(lines ? { body: JSON.stringify({ items: lines, ...(baseVersion ? { baseVersion } : {}) }) } : {}),
   });
+  if (res.status === 409) return null;
   if (!res.ok) throw new Error(`Cart sync failed (${res.status})`);
   const json = await res.json();
   return json?.data || json;
 };
 
-/** Puts the saved cart in this browser, keeping the local product details where it already has them */
+/**
+ * Puts the saved cart in this browser, keeping the local product details where it already has them.
+ * Lines changed here since the last sync keep the local change; it is then sent.
+ */
 const applyServerCart = (saved) => {
-  const lines = Array.isArray(saved?.items) ? saved.items : [];
+  const theirs = Array.isArray(saved?.items) ? saved.items : [];
   const local = cartItems.get();
-  const next = lines.map((l) => {
+  const mine = new Map(cartLines(local).map((l) => [lineKey(l), l]));
+  const before = new Map(base.lines.map((l) => [lineKey(l), l.quantity]));
+  const merged = new Map(theirs.map((l) => [lineKey(l), l]));
+  for (const key of new Set([...before.keys(), ...mine.keys()])) {
+    const line = mine.get(key);
+    if (line?.quantity === before.get(key)) continue;
+    if (line) merged.set(key, { ...merged.get(key), ...line });
+    else merged.delete(key);
+  }
+  const next = [...merged.values()].map((l) => {
     const existing = local.find((i) => String(i.id) === String(l.productId) && (i.variant || 'Default') === l.variant);
     if (existing) {
       const withQty = { ...existing, quantity: l.quantity };
@@ -544,64 +560,105 @@ const applyServerCart = (saved) => {
       quantity: l.quantity,
     };
   });
-  lastSyncedSignature = signature(cartLines(next));
-  setDirty(false);
+  setBase(theirs.map(({ productId, variant, quantity }) => ({ productId, variant, quantity })), saved?.version);
   setSyncedUser(syncUser()?.id);
-  cartItems.set(next);
+  if (signature(cartLines(next)) !== signature(cartLines(local))) cartItems.set(next);
   if (next.some((i) => !(Number(i.price) > 0))) enrichCartItemsWithTiers();
 };
 
-const pushCart = async () => {
+const syncOnce = async () => {
   clearTimeout(syncTimer);
   syncTimer = null;
-  if (!syncUser()) return;
-  const lines = cartLines(cartItems.get());
-  const sig = signature(lines);
-  try {
-    await cartApi('PUT', '', lines);
-    lastSyncedSignature = sig;
-    // A change made while this request was in flight is sent by its own timer
-    if (signature(cartLines(cartItems.get())) === sig) setDirty(false);
-  } catch {
-    setDirty(true); // offline or server error: retried on the next change, page load or tab focus
-  }
-};
-
-/** Loads the saved cart, sending this browser's unsent change first */
-export const pullCart = async () => {
   const user = syncUser();
   if (!user) return;
-  if (syncedUser() !== String(user.id)) return mergeCartOnSignIn();
-  try {
-    if (syncTimer || isDirty()) await pushCart();
-    if (isDirty()) return; // still offline: keep the local cart
-    applyServerCart(await cartApi('GET', ''));
-  } catch {
-    // offline: keep the local cart
+  const signedOutOrChanged = () => syncUser()?.id !== user.id;
+
+  if (syncedUser() !== String(user.id)) {
+    const sent = cartLines(cartItems.get());
+    const saved = await cartApi('POST', '/merge', sent);
+    if (signedOutOrChanged()) return;
+    setBase(sent);
+    applyServerCart(saved);
+    return;
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (hasUnsentChange()) {
+      const lines = cartLines(cartItems.get());
+      const saved = await cartApi('PUT', '', lines, base.version);
+      if (signedOutOrChanged()) return;
+      if (saved) {
+        setBase(lines, saved.version); // a change made while this was in flight is sent by its own timer
+        return;
+      }
+    }
+    const saved = await cartApi('GET', '');
+    if (signedOutOrChanged()) return;
+    applyServerCart(saved);
+    if (!hasUnsentChange()) return;
   }
 };
 
-const mergeCartOnSignIn = async () => {
-  if (!syncUser()) return;
-  try {
-    applyServerCart(await cartApi('POST', '/merge', cartLines(cartItems.get())));
-  } catch {
-    setDirty(true); // sent with the next sync instead
+/** Sends this browser's change, if any, or else loads the saved cart. Calls never overlap. */
+let running = null;
+let runAgain = false;
+let announced = null; // version announced by the live connection while a sync was running
+export const pullCart = () => {
+  if (running) {
+    runAgain = true;
+    return running;
   }
+  running = (async () => {
+    let failed;
+    do {
+      runAgain = false;
+      failed = await syncOnce().then(() => false, () => true); // offline or server error: the local cart stays
+      // Usually our own change being announced back to us
+      if (announced && announced !== base.version) runAgain = true;
+      announced = null;
+    } while (runAgain);
+    running = null;
+    // A hidden tab syncs when it is shown again
+    if (failed && !syncTimer && syncUser() && document.visibilityState === 'visible') syncTimer = setTimeout(pullCart, RETRY_MS);
+  })();
+  return running;
 };
 
 if (typeof window !== 'undefined') {
-  // The cart loaded from localStorage counts as synced unless a change was left unsent
-  if (!isDirty()) lastSyncedSignature = signature(cartLines(cartItems.get()));
+  try {
+    const stored = JSON.parse(readStorage(BASE_KEY) || 'null');
+    // Carts kept from before versions existed count as synced
+    base = Array.isArray(stored?.lines) ? stored : { lines: cartLines(cartItems.get()) };
+  } catch {
+    base = { lines: cartLines(cartItems.get()) };
+  }
 
-  // Every change by this browser is sent (changes that came from the server match lastSyncedSignature)
-  cartItems.subscribe((items) => {
-    if (!syncUser()) return;
-    if (signature(cartLines(items)) === lastSyncedSignature) return;
-    setDirty(true);
+  // Every change by this browser is sent
+  cartItems.subscribe(() => {
+    if (!syncUser() || !hasUnsentChange()) return;
     clearTimeout(syncTimer);
-    syncTimer = setTimeout(pushCart, SYNC_DELAY_MS);
+    syncTimer = setTimeout(pullCart, SYNC_DELAY_MS);
   });
+
+  // Live updates, only while the tab is visible: browsers allow few connections to one server, and a
+  // hidden tab loads the cart when it is shown again
+  let closeLive = null;
+  let liveUser = null;
+  const updateLive = () => {
+    const user = document.visibilityState === 'visible' ? syncUser()?.id ?? null : null;
+    if (user === liveUser) return;
+    closeLive?.();
+    liveUser = user;
+    closeLive = user
+      ? openLiveEvents(
+          (signal) => fetchWithAuth(`${API_URL}/api/cart/events`, { signal, cache: 'no-store' }),
+          ({ version }) => {
+            if (running) announced = version;
+            else if (version !== base.version) pullCart();
+          },
+          pullCart,
+        )
+      : null;
+  };
 
   // Sign-out: send the last change while the session is still valid, then forget the local cart
   onBeforeLogout(() => {
@@ -613,7 +670,7 @@ if (typeof window !== 'undefined') {
       fetch(`${API_URL}/api/cart`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
-        body: JSON.stringify({ items: cartLines(cartItems.get()) }),
+        body: JSON.stringify({ items: cartLines(cartItems.get()), ...(base.version ? { baseVersion: base.version } : {}) }),
         keepalive: true,
       }).catch(() => {});
     } catch {}
@@ -623,21 +680,24 @@ if (typeof window !== 'undefined') {
   userStore.subscribe((user) => {
     const isCustomer = Boolean(syncUser());
     const signedOut = !user?.isLoggedIn;
-    if (isCustomer && !wasCustomer) mergeCartOnSignIn();
+    if (isCustomer && !wasCustomer) pullCart();
     if (signedOut && wasCustomer) {
       clearTimeout(syncTimer);
       syncTimer = null;
-      lastSyncedSignature = signature([]);
-      setDirty(false);
+      setBase([]);
       setSyncedUser(null);
       cartItems.set([]);
       isCartOpen.set(false);
     }
     wasCustomer = isCustomer;
+    updateLive();
   });
 
   if (wasCustomer) setTimeout(pullCart, 0);
+  window.addEventListener('online', pullCart);
+  updateLive();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') pullCart();
+    updateLive();
   });
 }

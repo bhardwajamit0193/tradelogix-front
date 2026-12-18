@@ -27,11 +27,47 @@ import { getPlatformName } from '../../utils/brand.js';
 
 const API_URL = import.meta.env.PUBLIC_API_URL || (typeof window !== 'undefined' && window.__PUBLIC_API_URL__) || 'http://localhost:6543';
 
+// ─── Media and catalog helpers (shared with AppHomeManager) ──────────────────
+export const cleanMediaUrl = (media) => {
+  if (!media) return '';
+  let url = typeof media === 'string' ? media : media.url || media.filePath || '';
+  if (!url) return '';
+  // Strip localhost API prefix if present to keep clean relative path /uploads/...
+  url = url.replace(/^http:\/\/localhost:\d+\/uploads\//, '/uploads/');
+  if (API_URL && url.startsWith(`${API_URL}/uploads/`)) {
+    url = url.replace(`${API_URL}/uploads/`, '/uploads/');
+  }
+  return url;
+};
+
+export const resolveMediaDisplayUrl = (url) => {
+  if (!url) return '';
+  if (url.startsWith('/uploads/')) {
+    return `${API_URL}${url}`;
+  }
+  return url;
+};
+
+/** Every product in the shop. The API returns at most 100 per page, so this asks page by page. */
+export async function fetchAllShopProducts() {
+  const all = [];
+  for (let page = 1, totalPages = 1; page <= totalPages && page <= 50; page++) {
+    const res = await fetch(`${API_URL}/api/shop/products?limit=100&page=${page}`);
+    if (!res.ok) break;
+    const json = await res.json();
+    const items = json.data || json.items || [];
+    if (!Array.isArray(items) || items.length === 0) break;
+    all.push(...items);
+    totalPages = Number(json.totalPages || json.pagination?.totalPages) || 1;
+  }
+  return all;
+}
+
 // ─── Home section limits ──────────────────────────────────────────────────────
 const MAX_SECTION_PRODUCTS = 8;
 
 // ─── Sub-Component: Drag-and-Drop Ordered List of Selected Items ─────────────
-function SortableSelectedRow({ item, index, onRemove }) {
+function SortableSelectedRow({ item, index, onRemove, onPickImage, onClearImage }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: item.id });
 
@@ -58,7 +94,17 @@ function SortableSelectedRow({ item, index, onRemove }) {
         {index + 1}
       </span>
 
-      {item.image !== undefined &&
+      {onPickImage && !item.missing ? (
+        <button
+          type="button"
+          onClick={() => onPickImage(item.id)}
+          className="w-11 h-11 rounded-lg border border-dashed border-slate-300 hover:border-brand-500 bg-slate-50 flex items-center justify-center text-slate-400 shrink-0 overflow-hidden"
+          aria-label={`Choose an image for ${item.label}`}
+          title="Choose an image"
+        >
+          {item.image ? <img src={item.image} alt="" className="w-full h-full object-contain" /> : <span className="material-symbols-outlined text-[18px]">add_photo_alternate</span>}
+        </button>
+      ) : item.image !== undefined &&
         (item.image ? (
           <img src={item.image} alt="" className="w-8 h-8 rounded-lg object-cover bg-slate-100 shrink-0 border border-slate-200" />
         ) : (
@@ -72,6 +118,12 @@ function SortableSelectedRow({ item, index, onRemove }) {
         {item.sub && <div className="text-[10px] text-slate-500 truncate mt-0.5">{item.sub}</div>}
       </div>
 
+      {item.ownImage && (
+        <button type="button" onClick={() => onClearImage(item.id)} className="text-[10px] font-bold text-slate-500 hover:text-rose-600 hover:underline shrink-0" aria-label={`Remove the image of ${item.label}`}>
+          Remove image
+        </button>
+      )}
+
       <button
         type="button"
         onClick={() => onRemove(item.id)}
@@ -84,7 +136,7 @@ function SortableSelectedRow({ item, index, onRemove }) {
   );
 }
 
-function SortableSelectedList({ items, onReorder, onRemove, title, emptyText }) {
+function SortableSelectedList({ items, onReorder, onRemove, onPickImage, onClearImage, title, emptyText }) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -114,7 +166,7 @@ function SortableSelectedList({ items, onReorder, onRemove, title, emptyText }) 
           <SortableContext items={items.map((i) => i.id)} strategy={verticalListSortingStrategy}>
             <ol className="space-y-1.5">
               {items.map((item, index) => (
-                <SortableSelectedRow key={item.id} item={item} index={index} onRemove={onRemove} />
+                <SortableSelectedRow key={item.id} item={item} index={index} onRemove={onRemove} onPickImage={onPickImage} onClearImage={onClearImage} />
               ))}
             </ol>
           </SortableContext>
@@ -246,7 +298,7 @@ const categoryMatchesKey = (cat, key) => key === cat.id || key === cat.name || (
 const findCategoryByKey = (categories, key) => categories.find((c) => categoryMatchesKey(c, key));
 
 // ─── Sub-Component: Category Picker Modal (live search, ordered selection) ───
-function CategoryPickerModal({ categories, initialSelected, onSave, onClose }) {
+function CategoryPickerModal({ categories, initialSelected, onSave, onClose, noun }) {
   const [draft, setDraft] = useState(initialSelected);
   const [search, setSearch] = useState('');
 
@@ -275,8 +327,8 @@ function CategoryPickerModal({ categories, initialSelected, onSave, onClose }) {
   return (
     <PickerModalShell
       titleId="category-picker-title"
-      title="Select Categories"
-      subtitle="Choose the categories to show in the bar. New picks are added to the end of the order."
+      title={`Select ${titleCase(noun)}`}
+      subtitle="Choose what to show. New picks are added to the end of the order."
       counter={
         <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-brand-100 text-brand-700">
           {draft.length} / {categories.length} selected
@@ -284,7 +336,7 @@ function CategoryPickerModal({ categories, initialSelected, onSave, onClose }) {
       }
       toolbar={
         <>
-          <PickerSearchInput value={search} onChange={setSearch} placeholder="Search categories..." />
+          <PickerSearchInput value={search} onChange={setSearch} placeholder={`Search ${noun}...`} />
           <button
             type="button"
             onClick={selectAllVisible}
@@ -303,7 +355,7 @@ function CategoryPickerModal({ categories, initialSelected, onSave, onClose }) {
       saveLabel={`Save selection (${draft.length})`}
     >
       {visibleCategories.length === 0 ? (
-        <PickerEmptyState text={search ? `No categories match "${search}".` : 'No categories available.'} />
+        <PickerEmptyState text={search ? `No ${noun} match "${search}".` : `No ${noun} available.`} />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
           {visibleCategories.map((cat) => {
@@ -336,8 +388,12 @@ function CategoryPickerModal({ categories, initialSelected, onSave, onClose }) {
   );
 }
 
+const titleCase = (word) => word[0].toUpperCase() + word.slice(1);
+
 // ─── Sub-Component: Category Picker (ordering box + modal) ───────────────────
-function CategoryPicker({ categories = [], selected = [], onChange }) {
+// Also picks brands (`noun`). With `onPickImage`, each row has an image button: `imageOf(key, item)` gives
+// `{ image, own }`, the picture to show and whether the admin chose it.
+export function CategoryPicker({ categories = [], selected = [], onChange, noun = 'categories', imageOf, onPickImage, onClearImage }) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const closeModal = useCallback(() => setIsModalOpen(false), []);
 
@@ -347,6 +403,7 @@ function CategoryPicker({ categories = [], selected = [], onChange }) {
       ? {
           id: key,
           label: cat.name,
+          ...(imageOf ? { image: imageOf(key, cat).image, ownImage: imageOf(key, cat).own } : {}),
           sub: typeof cat.productCount === 'number' ? `${cat.productCount} ${cat.productCount === 1 ? 'product' : 'products'}` : '',
         }
       : { id: key, label: `${key} (not found)`, missing: true };
@@ -356,7 +413,7 @@ function CategoryPicker({ categories = [], selected = [], onChange }) {
     <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-slate-800">Selected Categories</span>
+          <span className="text-xs font-bold text-slate-800">Selected {titleCase(noun)}</span>
           <span className="px-2 py-0.5 rounded-full bg-brand-100 text-brand-700 text-[10px] font-bold">
             {selected.length} of {categories.length}
           </span>
@@ -374,7 +431,7 @@ function CategoryPicker({ categories = [], selected = [], onChange }) {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold shadow-sm transition-colors"
           >
             <span className="material-symbols-outlined text-[16px] leading-none">add_circle</span>
-            Select Categories
+            Select {titleCase(noun)}
           </button>
         </div>
       </div>
@@ -387,11 +444,13 @@ function CategoryPicker({ categories = [], selected = [], onChange }) {
             onClick={() => setIsModalOpen(true)}
             className="w-full py-6 rounded-lg border-2 border-dashed border-slate-300 text-[11px] font-semibold text-slate-400 hover:border-brand-300 hover:text-brand-600 transition-colors"
           >
-            No categories selected yet — click to choose which categories appear in the bar
+            No {noun} selected yet — click to choose which {noun} appear
           </button>
         ) : (
           <SortableSelectedList
-            title="Display order in categories bar"
+            title="Display order"
+            onPickImage={onPickImage}
+            onClearImage={onClearImage}
             items={orderedItems}
             onReorder={onChange}
             onRemove={(key) => onChange(selected.filter((k) => k !== key))}
@@ -402,6 +461,7 @@ function CategoryPicker({ categories = [], selected = [], onChange }) {
       {isModalOpen && (
         <CategoryPickerModal
           categories={categories}
+          noun={noun}
           initialSelected={selected}
           onClose={closeModal}
           onSave={(next) => {
@@ -415,7 +475,7 @@ function CategoryPicker({ categories = [], selected = [], onChange }) {
 }
 
 // ─── Product helpers (API returns featuredImage + categories[]; mock data uses image + category) ──
-const getProductImage = (p) => p?.featuredImage || p?.image || (Array.isArray(p?.images) && p.images[0]) || '';
+export const getProductImage = (p) => p?.featuredImage || p?.image || (Array.isArray(p?.images) && p.images[0]) || '';
 const getProductCategoryNames = (p) => {
   if (Array.isArray(p?.categories) && p.categories.length > 0) {
     return p.categories.map((c) => (typeof c === 'string' ? c : c?.name)).filter(Boolean);
@@ -566,7 +626,7 @@ function ProductPickerModal({ products, initialSelected, max, onSave, onClose })
 }
 
 // ─── Sub-Component: Product Picker (ordering box + modal, max 8) ─────────────
-function ProductPicker({ products = [], selected = [], onChange, max = MAX_SECTION_PRODUCTS }) {
+export function ProductPicker({ products = [], selected = [], onChange, max = MAX_SECTION_PRODUCTS }) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const closeModal = useCallback(() => setIsModalOpen(false), []);
 
@@ -710,26 +770,6 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
   const [showMediaModal, setShowMediaModal] = useState(false);
   const [mediaTargetCallback, setMediaTargetCallback] = useState(null);
 
-  const cleanMediaUrl = (media) => {
-    if (!media) return '';
-    let url = typeof media === 'string' ? media : media.url || media.filePath || '';
-    if (!url) return '';
-    // Strip localhost API prefix if present to keep clean relative path /uploads/...
-    url = url.replace(/^http:\/\/localhost:\d+\/uploads\//, '/uploads/');
-    if (API_URL && url.startsWith(`${API_URL}/uploads/`)) {
-      url = url.replace(`${API_URL}/uploads/`, '/uploads/');
-    }
-    return url;
-  };
-
-  const resolveMediaDisplayUrl = (url) => {
-    if (!url) return '';
-    if (url.startsWith('/uploads/')) {
-      return `${API_URL}${url}`;
-    }
-    return url;
-  };
-
   const openMediaLibrary = (onSelectFn) => {
     setMediaTargetCallback(() => onSelectFn);
     setShowMediaModal(true);
@@ -770,16 +810,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
       try {
         // The API returns at most 100 products per page: load every page, or products past the first
         // 100 can't be picked and category counts come out lower than the shop's
-        const all = [];
-        for (let page = 1, totalPages = 1; page <= totalPages && page <= 50; page++) {
-          const prodRes = await fetch(`${API_URL}/api/shop/products?limit=100&page=${page}`);
-          if (!prodRes.ok) break;
-          const prodJson = await prodRes.json();
-          const items = prodJson.data || prodJson.items || [];
-          if (!Array.isArray(items) || items.length === 0) break;
-          all.push(...items);
-          totalPages = Number(prodJson.totalPages || prodJson.pagination?.totalPages) || 1;
-        }
+        const all = await fetchAllShopProducts();
         if (all.length > 0) {
           setAvailableProducts(all);
         }
