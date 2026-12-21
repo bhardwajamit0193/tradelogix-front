@@ -1,9 +1,23 @@
 ---
 import ShopLayout from '../../layouts/ShopLayout.astro';
 import ProductFilter from '../../components/react/ProductFilter.jsx';
+import { fetchPageBySlugApi } from '../../services/pagesService.js';
 
 const url = Astro.url;
 const categoryParam = url.searchParams.get('category') || 'All';
+
+// SEO title, description and share image are set on the admin Pages screen (page "Shop")
+let shopPage = null;
+try {
+  shopPage = await fetchPageBySlugApi('shop');
+} catch {
+  // defaults below
+}
+const pageTitle = shopPage?.metaTitle || 'Shop Tech Catalog | TradeLogix Storefront';
+const pageDescription = shopPage?.metaDescription || undefined;
+const API_URL = import.meta.env.PUBLIC_API_URL || 'http://localhost:6543';
+const metaImage = shopPage?.metaImage || '';
+const pageImage = metaImage ? (metaImage.startsWith('/uploads/') ? `${API_URL}${metaImage}` : metaImage) : undefined;
 
 // Edge / Browser Cache Control
 Astro.response.headers.set(
@@ -12,7 +26,7 @@ Astro.response.headers.set(
 );
 ---
 
-<ShopLayout title="Shop Tech Catalog | TradeLogix Storefront">
+<ShopLayout title={pageTitle} description={pageDescription} image={pageImage}>
   <div class="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6 sm:space-y-8 min-w-0">
     <!-- Header Banner -->
     <div class="text-left mb-2 sm:mb-5 space-y-2 border-b border-slate-200 pb-5 sm:pb-6">

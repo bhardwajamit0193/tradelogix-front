@@ -453,6 +453,21 @@ export function serializePolicyContent({ html, badge, subtitle, navHeading }) {
 
 export const DEFAULT_PAGES = [
   {
+    // Only its SEO fields are used: the /shop page (pages/shop/index.astro) has no editable content
+    id: 'page-shop-08',
+    slug: 'shop',
+    title: 'Shop',
+    navLabel: 'Shop',
+    content: '',
+    metaTitle: 'Shop Tech Catalog | TradeLogix Storefront',
+    metaDescription: 'Browse wholesale laptops, printers, ink, storage, networking and more with GST invoices and volume pricing.',
+    showInNav: false,
+    showInFooter: false,
+    navOrder: 8,
+    isPublished: true,
+    isSystemPage: true,
+  },
+  {
     id: 'page-home-01',
     slug: 'home',
     title: 'TradeLogix Wholesale Commerce',

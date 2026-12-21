@@ -778,7 +778,9 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
   const isHomePage = formData.slug === 'home' || pageId === 'page-home-01' || pageId === 'home';
   const isAboutPage = formData.slug === 'about' || pageId === 'page-about-02' || pageId === 'about';
   const isContactPage = formData.slug === 'contact' || pageId === 'page-contact-03' || pageId === 'contact';
-  const isStructuredPage = isHomePage || isAboutPage || isContactPage;
+  // The shop page's content is the product list: only its SEO tab applies
+  const isShopPage = formData.slug === 'shop' || pageId === 'page-shop-08' || pageId === 'shop';
+  const isStructuredPage = isHomePage || isAboutPage || isContactPage || isShopPage;
   const isPolicyPage = POLICY_PAGE_SLUGS.includes(formData.slug);
 
   const showToast = (message, type = 'success') => {
@@ -854,6 +856,8 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
             } else if (page.slug === 'contact' || page.id === 'page-contact-03') {
               setContactSections(parseContactSections(page.content));
               setActiveTab('contactSections');
+            } else if (page.slug === 'shop') {
+              setActiveTab('seo');
             }
           }
         } catch (err) {
@@ -884,6 +888,8 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
             } else if (fallback.slug === 'contact') {
               setContactSections(parseContactSections(fallback.content));
               setActiveTab('contactSections');
+            } else if (fallback.slug === 'shop') {
+              setActiveTab('seo');
             }
           } else {
             showToast('Could not load page from database.', 'error');
@@ -1144,7 +1150,7 @@ export default function AdminPageEditor({ pageId = null, isNew = false }) {
             <span className="material-symbols-outlined text-[16px]">contact_support</span>
             <span>Contact Hub & FAQ Structure</span>
           </button>
-        ) : (
+        ) : isShopPage ? null : (
           <button
             type="button"
             onClick={() => setActiveTab('editor')}

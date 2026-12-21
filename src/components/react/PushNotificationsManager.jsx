@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Bell, Loader2, Send, Smartphone } from 'lucide-react';
+import { Bell, Loader2, Package, Search, Send, Smartphone, X } from 'lucide-react';
 import { confirmDialog } from '../../utils/dialogs.js';
 import { call, card, fmtDateTime, Pager, TableSkeleton } from './CartLinks.jsx';
+import { fetchAllShopProducts, getProductImage, resolveMediaDisplayUrl } from './AdminPageEditor.jsx';
 
 const PATH = '/api/logix-portal/notifications';
 const PER_PAGE = 20;
 const TITLE_MAX = 65;
 const BODY_MAX = 240;
-const EMPTY = { title: '', body: '', opens: 'home', category: '' };
+const EMPTY = { title: '', body: '', opens: 'home', category: '', product: '' };
 
 const field = 'w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500';
 const label = 'block font-bold text-slate-700 mb-1.5';
@@ -19,6 +20,7 @@ const OPENS = [
   { value: 'home', label: 'Home screen', url: '/' },
   { value: 'shop', label: 'All products', url: '/shop' },
   { value: 'category', label: 'A category', url: null },
+  { value: 'product', label: 'A product', url: null },
   { value: 'orders', label: 'My orders', url: '/orders' },
 ];
 
@@ -41,6 +43,7 @@ const STATUS = {
 export default function PushNotificationsManager() {
   const [form, setForm] = useState(EMPTY);
   const [categories, setCategories] = useState([]);
+  const [products, setProducts] = useState(null); // loaded when first needed
   const [testNumber, setTestNumber] = useState('');
   const [busy, setBusy] = useState(null); // 'send' | 'test'
   const [data, setData] = useState(null);
@@ -75,6 +78,14 @@ export default function PushNotificationsManager() {
       .catch(() => {});
   }, []);
 
+  // Products in the shop (active only): for picking one, and for naming them in the list below
+  const needsProducts = form.opens === 'product' || !!data?.items?.some((c) => c.url?.startsWith('/product/'));
+  useEffect(() => {
+    if (!needsProducts || products) return;
+    setProducts([]);
+    fetchAllShopProducts().then(setProducts).catch(() => setProducts(null));
+  }, [needsProducts, products]);
+
   const change = (patch) => {
     messageId.current = null;
     setForm((f) => ({ ...f, ...patch }));
@@ -82,14 +93,18 @@ export default function PushNotificationsManager() {
 
   const url = form.opens === 'category'
     ? (form.category ? `/shop?category=${form.category}` : null)
-    : OPENS.find((o) => o.value === form.opens).url;
-  const problem = !form.title.trim() ? 'Enter a title.' : !form.body.trim() ? 'Enter a message.' : !url ? 'Choose a category.' : null;
+    : form.opens === 'product'
+      ? (form.product ? `/product/${form.product}` : null)
+      : OPENS.find((o) => o.value === form.opens).url;
+  const problem = !form.title.trim() ? 'Enter a title.' : !form.body.trim() ? 'Enter a message.' : !url ? (form.opens === 'product' ? 'Choose a product.' : 'Choose a category.') : null;
   const message = () => ({ title: form.title.trim(), body: form.body.trim(), url });
   const audience = data?.audience;
 
   const opensLabel = (value) => {
     const slug = /^\/shop\?category=(.+)$/.exec(value)?.[1];
     if (slug) return categories.find((c) => c.slug === slug)?.name || slug;
+    const product = /^\/product\/(.+)$/.exec(value)?.[1];
+    if (product) return products?.find((p) => p.slug === product)?.name || product;
     return OPENS.find((o) => o.url === value)?.label || value;
   };
 
@@ -183,6 +198,9 @@ export default function PushNotificationsManager() {
               </div>
             )}
           </div>
+          {form.opens === 'product' && (
+            <ProductChooser products={products} value={form.product} onChange={(slug) => change({ product: slug })} />
+          )}
 
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
             <label htmlFor="push-test" className={label}>Send a test first (recommended)</label>
@@ -270,5 +288,74 @@ export default function PushNotificationsManager() {
         {data && <Pager info={data.pagination} loading={false} noun={data.pagination.total === 1 ? 'notification' : 'notifications'} onPage={setPage} />}
       </div>
     </div>
+  );
+}
+
+/** Search the shop and pick the one product the notification opens */
+function ProductChooser({ products, value, onChange }) {
+  const [query, setQuery] = useState('');
+  const chosen = value ? products?.find((p) => p.slug === value) : null;
+  const loading = products && products.length === 0;
+
+  if (value) {
+    return (
+      <div>
+        <p className={label}>Product</p>
+        <div className="flex items-center gap-3 p-2.5 rounded-xl border border-brand-200 bg-brand-50/40">
+          <Thumb product={chosen} />
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold text-slate-900 truncate">{chosen?.name || value}</p>
+            <p className="text-[10px] text-slate-500 font-mono truncate">/product/{value}</p>
+          </div>
+          <button type="button" onClick={() => onChange('')} className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 font-bold text-slate-700">
+            <X className="w-3.5 h-3.5" /> Change
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = words.length
+    ? (products || []).filter((p) => words.every((w) => `${p.name} ${p.sku || ''}`.toLowerCase().includes(w))).slice(0, 8)
+    : [];
+
+  return (
+    <div>
+      <label htmlFor="push-product" className={label}>Product</label>
+      <div className="relative">
+        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <input id="push-product" className={`${field} pl-9`} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by product name or SKU" autoComplete="off" />
+      </div>
+      {!products ? (
+        <p className="text-[11px] text-rose-600 mt-1.5">Products could not be loaded. Reload the page to try again.</p>
+      ) : loading ? (
+        <p className="text-[11px] text-slate-500 mt-1.5 flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading products…</p>
+      ) : words.length > 0 && (
+        <ul className="mt-1.5 rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+          {matches.length === 0 && <li className="p-3 text-slate-500">No product matches "{query.trim()}".</li>}
+          {matches.map((p) => (
+            <li key={p.id}>
+              <button type="button" onClick={() => onChange(p.slug)} className="w-full flex items-center gap-3 p-2.5 text-left hover:bg-slate-50">
+                <Thumb product={p} />
+                <span className="min-w-0">
+                  <span className="block font-semibold text-slate-900 truncate">{p.name}</span>
+                  {p.sku && <span className="block text-[10px] text-slate-500">SKU {p.sku}</span>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Thumb({ product }) {
+  const image = product ? getProductImage(product) : '';
+  return image ? (
+    <img src={resolveMediaDisplayUrl(image)} alt="" className="w-10 h-10 shrink-0 rounded-lg object-contain bg-white border border-slate-200" />
+  ) : (
+    <span className="w-10 h-10 shrink-0 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-400"><Package className="w-4 h-4" /></span>
   );
 }

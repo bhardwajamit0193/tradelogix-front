@@ -56,7 +56,7 @@ export const GET: APIRoute = async ({ request, url }) => {
 
   // CMS pages (the API returns published pages only)
   for (const p of Array.isArray(pages) ? pages : []) {
-    if (!p?.slug || p.isPublished === false) continue;
+    if (!p?.slug || p.isPublished === false || p.slug === 'shop') continue; // /shop is added below
     const isHome = p.slug === 'home';
     add({
       path: isHome ? '/' : `/${encodeURI(p.slug)}`,
